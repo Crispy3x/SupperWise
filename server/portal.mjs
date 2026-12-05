@@ -17,6 +17,9 @@ const REASONS = new Set(['leavingSoon', 'medical', 'visitorOrDelivery', 'other']
 const KIND_TEXT = { thanks: 'Message to your driver', service: 'Please service my property', urgent: 'I need to get out soon (urgent)', skip: 'Skip my property this storm' };
 const REASON_TEXT = { leavingSoon: 'I need to leave soon', medical: 'Medical or care visit', visitorOrDelivery: 'Visitor or delivery coming', other: 'Other (explain below)' };
 const STATUS_TEXT = { planned: 'Planned for this storm', done: 'Done', skipped: 'Not serviced this visit', notExpected: 'No service expected yet' };
+// A day's route with no storm (lawn care, cleanups, a regular plow round): the app sends storm.kind "route".
+const ROUTE_STATUS_TEXT = { planned: "On today's route", done: 'Done', skipped: 'Not serviced this visit', notExpected: 'No visit planned today' };
+const statusTextOf = (s) => (s.routeDay ? ROUTE_STATUS_TEXT : STATUS_TEXT)[s.status];
 const BILL_STATUSES = new Set(['Paid', 'Due', 'Overdue']);
 // Same list as the app's PayLink.allowedHosts. The server never trusts the app: https only, known payment sites only.
 const PAY_HOSTS = ['stripe.com', 'square.link', 'square.site', 'squareup.com', 'paypal.com', 'paypal.me', 'venmo.com', 'cash.app', 'intuit.com', 'quickbooks.com', 'waveapps.com', 'zellepay.com'];
@@ -55,8 +58,7 @@ export function loadPortalConfig(env = process.env) {
     embedOrigins: parseEmbedOrigins(env.EMBED_ORIGINS).origins,
     embedOriginsInvalid: parseEmbedOrigins(env.EMBED_ORIGINS).invalid,
     publicUrl: cleanPublicUrl(env.PUBLIC_URL),
-    // Website tracker sign-in (lookup.mjs). Default: last name AND house number. "lastname": last name only (see the README).
-    lookupMode: env.PORTAL_LOOKUP === 'lastname' ? 'lastname' : 'both',
+    // Website tracker sign-in (lookup.mjs): email address and house number, checked against salted hashes (see the README).
     lookupPerIp: num(env.PORTAL_LOOKUP_PER_IP, 10),               // tries per connection per window
     lookupGlobal: num(env.PORTAL_LOOKUP_GLOBAL, 300),             // tries for the whole server per window
     lookupWindowMinutes: num(env.PORTAL_LOOKUP_WINDOW_MIN, 10),
@@ -91,6 +93,52 @@ const ASSET_TYPES = { 'leaflet.js': 'text/javascript; charset=utf-8', 'leaflet.c
 const TRUCK_FRESH_MS = 4 * 60_000;
 const PUBLIC_PAGES = new Set(['/privacy', '/support', '/terms']);
 const MAX_TRUCKS = 10;
+// A live arrival time from a crew's phone (PUT /v1/portal/eta) is used while it is this fresh. The phone sends one at least
+// every 5 minutes while it shares its position; after that the page goes back to the planned window from the snapshot.
+const ETA_FRESH_MS = 8 * 60_000;
+const HOUR = 3_600_000;
+
+/** A valid IANA time zone name, or 'UTC'. */
+export function cleanTimeZone(v) {
+  if (typeof v !== 'string' || v.length > 64 || !/^[A-Za-z0-9_+\-/]+$/.test(v)) return 'UTC';
+  try { new Intl.DateTimeFormat('en-US', { timeZone: v }); return v; } catch { return 'UTC'; }
+}
+
+/** "8:10 AM" in the business's time zone (sent by the phone). */
+export function clockText(ms, timeZone) {
+  return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone }).format(new Date(ms)).replace(/[\u202f\u00a0]/g, ' ');
+}
+
+/** "25 min", "1 h 5 min". */
+function minutesText(min) {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+/**
+ * What the page says about the arrival. `live` is the freshest entry a crew phone sent for this property (or null): then
+ * "Arriving in about 25 min · around 8:10 AM", "Crew is at your property" or "Done at 8:42 AM". Without one, the snapshot's
+ * planned window ("Expected between ...") stays.
+ */
+export function etaWording(s, live, t) {
+  const plan = { eta: s.eta || '', etaLabel: s.eta ? 'Estimated arrival' : '', etaNote: '', etaState: 'plan', etaLive: false };
+  if (!live || s.status !== 'planned') return plan;
+  if (live.doneAt) return { eta: `Done at ${clockText(live.doneAt, live.timeZone)}`, etaLabel: 'Today', etaNote: '', etaState: 'done', etaLive: true };
+  if (live.onSite) return { eta: 'Crew is at your property', etaLabel: 'Right now', etaNote: '', etaState: 'onSite', etaLive: true };
+  const min = Math.round((live.arrival - t) / 60_000);
+  const around = clockText(live.arrival, live.timeZone);
+  const eta = min <= 1 ? `Arriving any minute · around ${around}` : `Arriving in about ${minutesText(min)} · around ${around}`;
+  const lo = clockText(live.windowStart, live.timeZone), hi = clockText(live.windowEnd, live.timeZone);
+  return { eta, etaLabel: 'Estimated arrival', etaNote: `Live from the crew's phone. Most likely between ${lo} and ${hi}.`, etaState: 'onTheWay', etaLive: true };
+}
+
+/** "3 stops before yours." / "You are next." (the website tracker says "before your house" and "You're next."). */
+export function aheadText(view, embed) {
+  if (!Number.isInteger(view.stopsAhead) || view.status !== 'planned' || view.etaState === 'onSite' || view.etaState === 'done') return '';
+  if (view.stopsAhead === 0) return embed ? "You're next." : 'You are next.';
+  return `${view.stopsAhead} ${view.stopsAhead === 1 ? 'stop' : 'stops'} ${embed ? 'before your house.' : 'before yours.'}`;
+}
 
 const SECURITY_HEADERS = {
   'Cache-Control': 'no-store',
@@ -112,6 +160,9 @@ export function createPortal(config, deps = {}) {
   let state = { snapshots: {}, requests: [] };
   // Truck positions are short-lived, so they live in memory only and are never saved to disk.
   const trucks = new Map();            // label -> { label, latitude, longitude, updatedAt }
+  // Live arrival times from crew phones, also in memory only: page token -> (truck label -> entry). Each phone sends the
+  // stops on its own route, so a property's time comes from the crew whose route holds it.
+  const etas = new Map();
   const assets = new Map();
   for (const [name, type] of Object.entries(ASSET_TYPES)) {
     try { assets.set(name, { type, body: fs.readFileSync(new URL(`./assets/${name}`, import.meta.url)) }); } catch { /* the page then simply has no map */ }
@@ -198,22 +249,22 @@ export function createPortal(config, deps = {}) {
   // ---- the client page
   function page(title, inner, extra = {}) {
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${extra.listed ? '' : '<meta name="robots" content="noindex">'}<meta name="theme-color" content="#1b1b1d"><meta name="color-scheme" content="dark light"><meta name="apple-mobile-web-app-capable" content="yes"><title>${escapeHtml(title)}</title>${extra.head || ''}<style>
-:root{--page:#1b1b1d;--card:#2b2b2f;--pill:#333337;--text:#f5f5f7;--muted:#a1a1a8;--line:rgba(255,255,255,.08);--accent:#3b82f6;--accent-soft:rgba(59,130,246,.18);--ok:#34c759;--ok-soft:rgba(52,199,89,.18);--warn:#ff9f0a;--warn-soft:rgba(255,159,10,.18);--gift:#3a2f17;--gift-text:#ffd27a;--field:#333337}
-@media (prefers-color-scheme: light){:root{--page:#f2f2f7;--card:#fff;--pill:#e5e5ea;--text:#14202e;--muted:#5b6b7e;--line:rgba(0,0,0,.08);--accent-soft:#eaf3fc;--ok-soft:#e3f4ea;--warn-soft:#fde8d2;--gift:#fff3d6;--gift-text:#7a4b00;--field:#fff}}
+:root{--page:#1b1b1d;--card:#2a2a2d;--pill:#38383c;--text:#f5f5f7;--muted:#a1a1a8;--line:rgba(255,255,255,.08);--brand:#0a84ff;--accent:#0070e0;--link:#4da3ff;--accent-soft:rgba(10,132,255,.16);--violet-soft:rgba(125,92,255,.2);--violet-text:#b9a6ff;--ok:#34c759;--ok-soft:rgba(52,199,89,.18);--warn:#ff9f0a;--warn-soft:rgba(255,159,10,.18);--gift:#3a2f17;--gift-text:#ffd27a;--field:#333337}
+@media (prefers-color-scheme: light){:root{--page:#f2f2f7;--card:#fff;--pill:#e5e5ea;--text:#14202e;--muted:#5b6b7e;--line:rgba(0,0,0,.08);--accent:#0066cc;--link:#0066cc;--accent-soft:#eaf3fc;--violet-soft:#efeaff;--violet-text:#5b3fd6;--ok-soft:#e3f4ea;--warn-soft:#fde8d2;--gift:#fff3d6;--gift-text:#7a4b00;--field:#fff}}
 body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Helvetica,Arial,sans-serif;margin:0;background:var(--page);color:var(--text);-webkit-font-smoothing:antialiased}main{max-width:34rem;margin:0 auto;padding:16px 16px 40px}
-a{color:var(--accent)}.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:18px;margin:0 0 14px}
+a{color:var(--link)}.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:18px;margin:0 0 14px}
 h1{font-size:1.75rem;line-height:1.15;margin:.15rem 0 .5rem;font-weight:800;letter-spacing:-.01em}h2{font-size:1.15rem;margin:0 0 .7rem;font-weight:700}
-.status{display:inline-block;padding:.35rem .8rem;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:.95rem}.done{background:var(--ok-soft);color:var(--ok)}.skipped{background:var(--warn-soft);color:var(--warn)}
+.status{display:inline-block;padding:.35rem .8rem;border-radius:999px;background:var(--accent-soft);color:var(--link);font-weight:700;font-size:.95rem}.done{background:var(--ok-soft);color:var(--ok)}.skipped{background:var(--warn-soft);color:var(--warn)}
 #eta{font-size:1.35rem;font-weight:700;margin:.15rem 0 .2rem}.etalabel{margin:.9rem 0 0;text-transform:uppercase;letter-spacing:.08em;font-weight:700;font-size:.75rem}
 label{display:block;margin:.6rem 0;font-weight:600}textarea,select,input{width:100%;font:inherit;padding:.8rem 1rem;box-sizing:border-box;border-radius:18px;border:1px solid var(--line);background:var(--field);color:var(--text);margin-top:.35rem}
 button{font:inherit;font-weight:700;padding:.85rem 1.3rem;border:0;border-radius:999px;background:var(--accent);color:#fff;margin-top:.8rem;width:100%}
 .small{font-size:.88rem;color:var(--muted)}table{width:100%;border-collapse:collapse}td{padding:.6rem 0;border-top:1px solid var(--line);vertical-align:top}td.r{text-align:right}
-.pill{font-size:.8rem;font-weight:700;padding:.15rem .55rem;border-radius:999px;background:var(--accent-soft);color:var(--accent)}.pill.paid{background:var(--ok-soft);color:var(--ok)}.pill.overdue{background:var(--warn-soft);color:var(--warn)}
+.pill{font-size:.8rem;font-weight:700;padding:.15rem .55rem;border-radius:999px;background:var(--accent-soft);color:var(--link)}.pill.paid{background:var(--ok-soft);color:var(--ok)}.pill.overdue{background:var(--warn-soft);color:var(--warn)}
 .paybtn{display:inline-block;margin-top:.45rem;padding:.5rem 1rem;border-radius:999px;background:var(--accent);color:#fff;font-weight:700;text-decoration:none}
 .btn{display:inline-block;box-sizing:border-box;margin:.3rem .4rem 0 0;padding:.8rem 1.3rem;border-radius:999px;background:var(--accent);color:#fff;font-weight:700;text-decoration:none}.btn.alt{background:var(--pill);color:var(--text)}
 .btn.payapp{display:block;width:100%;text-align:center;margin:.6rem 0 0;font-size:1.1rem;padding:1rem}
 .tipbtn{display:inline-block;margin:.3rem .4rem 0 0;padding:.75rem 1.1rem;border-radius:999px;background:var(--gift);color:var(--gift-text);font-weight:700;text-decoration:none}
-#map{height:300px;border-radius:16px;overflow:hidden}.pin-site{display:block;width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 0 0 2px var(--accent)}.pin-truck{display:block;font-size:24px;line-height:28px;text-align:center}
+#map{height:300px;border-radius:16px;overflow:hidden}.pin-site{display:block;width:18px;height:18px;border-radius:50%;background:var(--brand);border:3px solid #fff;box-shadow:0 0 0 2px var(--brand)}.pin-truck{display:block;font-size:24px;line-height:28px;text-align:center}
 input[type=radio]{width:auto;margin:0 .5rem 0 0}
 .doc p,.doc li{line-height:1.5}.doc ul{padding-left:1.2rem;margin:.2rem 0}.doc li{margin:.45rem 0}.doc h2{margin-top:1.3rem}.doc h2:first-of-type{margin-top:.4rem}.nav{text-align:center}.nav a{margin:0 .5rem}
 .embed main{max-width:none;padding:8px}.embed .card{margin:0 0 10px;padding:16px}.embed h1{font-size:1.35rem}.embed #map{height:220px}.err{color:var(--warn);font-weight:600}</style></head><body${extra.bodyAttrs || ''}><main>${inner}</main>${extra.tail || ''}</body></html>`;
@@ -227,36 +278,66 @@ input[type=radio]{width:auto;margin:0 .5rem 0 0}
   const cleanSite = (c) => (validCoord(c) ? { latitude: round(c.latitude, 3), longitude: round(c.longitude, 3) } : null);   // about 100 m: the property, not the doorstep
   const cleanWeather = (w) => (w && typeof w === 'object' ? { summary: cleanText(w.summary, 160), alerts: (Array.isArray(w.alerts) ? w.alerts : []).slice(0, 3).map((a) => cleanText(a, 120)).filter(Boolean) } : null);
 
+  /** The live arrival entry to show for a page: done beats on site beats on the way, then the earliest arrival. Only fresh
+   *  entries count, and only ones sent after the snapshot was published for the same day's work (a new storm or day starts clean). */
+  function liveEta(token, s, t) {
+    const per = etas.get(token);
+    if (!per) return null;
+    let best = null;
+    const rank = (e) => (e.doneAt ? 0 : e.onSite ? 1 : 2);
+    for (const [label, e] of per) {
+      if (t - e.updatedAt > ETA_FRESH_MS || e.stormId !== s.stormId) { per.delete(label); continue; }
+      if (!best || rank(e) < rank(best) || (rank(e) === rank(best) && (e.doneAt ? e.doneAt > best.doneAt : e.arrival < best.arrival))) best = e;
+    }
+    if (per.size === 0) etas.delete(token);
+    return best;
+  }
+
   /** What the page and the live updates show. Trucks appear only for a property that is waiting for service, and only while the position is fresh. */
   function liveView(token) {
     const s = state.snapshots[token];
     const t = now();
     const live = [...trucks.values()].filter((x) => t - x.updatedAt <= TRUCK_FRESH_MS);
     const age = (x) => Math.max(0, Math.round((t - x.updatedAt) / 1000));
+    const eta = liveEta(token, s, t);
+    const words = etaWording(s, eta, t);
+    // A crew phone that saw the visit finish says so at once; the next snapshot from the app agrees.
+    const status = words.etaState === 'done' ? 'done' : s.status;
+    let stopsAhead = Number.isInteger(s.stopsAhead) ? s.stopsAhead : null;
+    if (words.etaState === 'onTheWay') stopsAhead = eta.stopsAhead;
+    if (words.etaState === 'onSite' || words.etaState === 'done') stopsAhead = null;
     return {
-      status: s.status, statusText: STATUS_TEXT[s.status], eta: s.eta || '', stopsAhead: Number.isInteger(s.stopsAhead) ? s.stopsAhead : null,
+      status, statusText: status === s.status ? statusTextOf(s) : statusTextOf({ ...s, status }), ...words, stopsAhead,
       site: s.siteLocation || null,
       // ageSeconds lets the page say "seen 2 min ago" instead of showing an old position as if it were live.
-      trucks: s.status === 'planned' ? live.map((x) => ({ label: x.label, latitude: x.latitude, longitude: x.longitude, ageSeconds: age(x) })) : [],
+      trucks: status === 'planned' ? live.map((x) => ({ label: x.label, latitude: x.latitude, longitude: x.longitude, ageSeconds: age(x) })) : [],
       weather: s.weather || null, updatedAt: s.updatedAt,
     };
+  }
+
+  /** The arrival lines of the client page and the website tracker, filled the same way `portal.js` fills them on each poll. */
+  function etaHtml(view, embed) {
+    const hide = (on) => (on ? '' : ' style="display:none"');
+    return `<p class="small etalabel" id="etalabel"${hide(view.eta)}>${escapeHtml(view.etaLabel)}</p><p id="eta"${hide(view.eta)}>${escapeHtml(view.eta)}</p>`
+      + `<p class="small" id="etanote"${hide(view.etaNote)}>${escapeHtml(view.etaNote)}</p>`
+      + `<p${embed ? '' : ' class="small"'} id="ahead" aria-live="polite">${escapeHtml(aheadText(view, embed))}</p>`;
   }
   const jsonForScript = (o) => JSON.stringify(o).replace(/</g, '\\u003c').replace(/\u2028|\u2029/g, ' ');
 
   function renderClientPage(token, sentFlag) {
     const s = state.snapshots[token];
     const mine = state.requests.filter((r) => r.token === token && r.stormId === s.stormId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5);
-    const statusClass = s.status === 'done' ? 'done' : s.status === 'skipped' ? 'skipped' : '';
     let html = `<div class="card"><p class="small">${escapeHtml(s.company)}</p><h1>${escapeHtml(s.label)}</h1>`;
     if (s.stormName) html += `<p>${escapeHtml(s.stormName)}${s.expected ? ': ' + escapeHtml(s.expected) : ''}</p>`;
-    html += `<p><span class="status ${statusClass}" id="status">${escapeHtml(STATUS_TEXT[s.status])}</span></p>`;
+    const view = liveView(token);
+    const statusClass = view.status === 'done' ? 'done' : view.status === 'skipped' ? 'skipped' : '';
+    html += `<p><span class="status ${statusClass}" id="status">${escapeHtml(view.statusText)}</span></p>`;
     if (s.detail) html += `<p>${escapeHtml(s.detail)}</p>`;
-    html += `<p class="small etalabel" id="etalabel"${s.eta ? '' : ' style="display:none"'}>${s.eta ? 'Estimated arrival' : ''}</p><p id="eta"${s.eta ? '' : ' style="display:none"'}>${s.eta ? escapeHtml(s.eta) : ''}</p><p class="small" id="ahead"></p>`;
+    html += etaHtml(view, false);
     html += `<p>${s.canRequest ? '<a class="btn" href="#ask">Request service</a>' : ''}<a class="btn alt" href="#thanks">Say thanks</a></p>`;
     if (s.summary) html += `<p class="small">${escapeHtml(s.summary)}</p>`;
     // The script rewrites the time in the reader's own time zone; without scripts it stays in UTC, and says so.
     html += `<p class="small">Updated <span id="updated">${escapeHtml(new Date(s.updatedAt).toUTCString())}</span>. Forecasts can change.</p></div>`;
-    const view = liveView(token);
     if (view.site && assets.has('leaflet.js')) {
       html += '<div class="card"><h2>Where is the truck?</h2><div id="map" role="img" aria-label="Map showing your property and the truck"></div><p class="small" id="mapnote"></p></div>';
     }
@@ -321,8 +402,8 @@ input[type=radio]{width:auto;margin:0 .5rem 0 0}
     return page(`${label}`, inner, { head: '' });
   }
 
-  const embed = createEmbed({ config, getState: () => state, page, escapeHtml, jsonForScript, liveView, ipAllowed, now, readBody, clientIp, securityHeaders: SECURITY_HEADERS,
-    statusText: STATUS_TEXT, payReasons: PAY_REASONS, hasMap: () => assets.has('leaflet.js') });
+  const embed = createEmbed({ config, getState: () => state, page, escapeHtml, jsonForScript, liveView, etaHtml, ipAllowed, now, readBody, clientIp, securityHeaders: SECURITY_HEADERS,
+    payReasons: PAY_REASONS, hasMap: () => assets.has('leaflet.js') });
 
   // ---- public pages for the App Store listing: no token, no client data, safe to index
   const pageNav = '<p class="small nav"><a href="/privacy">Privacy</a><a href="/support">Support</a><a href="/terms">Terms of use</a></p>';
@@ -375,6 +456,47 @@ input[type=radio]{width:auto;margin:0 .5rem 0 0}
     sendJson(res, 200, { stored: incoming.length });
   }
 
+  /**
+   * Live arrival times from a crew phone that is sharing its position: { source, timeZone, clear, sites: { <page token>:
+   * { arrival, windowStart, windowEnd, stopsAhead, onSite, doneAt } } }, times in milliseconds since 1970. Same token as
+   * the trucks. Only pages already in a published snapshot are taken (others are counted as ignored, never created), each
+   * entry is kept under the phone's truck label (`source`), and `clear` first drops everything that phone sent before
+   * (its route changed, or it stopped sharing). Kept in memory only.
+   */
+  async function putEta(req, res) {
+    const body = await jsonBody(req, res); if (body === undefined) return;
+    if (!body || typeof body !== 'object' || (body.sites !== undefined && (typeof body.sites !== 'object' || body.sites === null || Array.isArray(body.sites)))) {
+      return sendJson(res, 400, { error: 'sites must be an object keyed by page token' });
+    }
+    const entries = Object.entries(body.sites || {});
+    if (entries.length > config.maxSites) return sendJson(res, 400, { error: `at most ${config.maxSites} sites` });
+    const source = cleanText(body.source, 24) || 'Truck';
+    const timeZone = cleanTimeZone(body.timeZone);
+    const t = now();
+    const near = (v) => Number.isFinite(v) && Math.abs(v - t) <= 24 * HOUR;
+    const next = [];
+    let ignored = 0;
+    for (const [token, e] of entries) {
+      if (!e || typeof e !== 'object') return sendJson(res, 400, { error: 'each site needs an arrival time' });
+      const doneAt = e.doneAt === undefined || e.doneAt === null ? null : e.doneAt;
+      if (doneAt !== null && !(near(doneAt) && doneAt <= t + 60_000)) return sendJson(res, 400, { error: 'doneAt must be a recent time in milliseconds' });
+      if (doneAt === null && !(near(e.arrival) && near(e.windowStart) && near(e.windowEnd))) return sendJson(res, 400, { error: 'arrival, windowStart and windowEnd must be times in milliseconds within a day' });
+      if (!TOKEN_RE.test(token) || !state.snapshots[token]) { ignored++; continue; }     // never makes a page
+      const arrival = doneAt ?? e.arrival;
+      next.push([token, { arrival, windowStart: doneAt ?? Math.min(e.windowStart, arrival), windowEnd: doneAt ?? Math.max(e.windowEnd, arrival),
+        stopsAhead: Number.isInteger(e.stopsAhead) && e.stopsAhead >= 0 && e.stopsAhead <= 500 ? e.stopsAhead : null,
+        onSite: doneAt === null && e.onSite === true, doneAt, timeZone, stormId: state.snapshots[token].stormId, updatedAt: t }]);
+    }
+    if (body.clear === true) for (const [token, per] of [...etas]) { per.delete(source); if (per.size === 0) etas.delete(token); }
+    for (const [token, entry] of next) {
+      if (!etas.has(token)) etas.set(token, new Map());
+      const per = etas.get(token);
+      per.set(source, entry);
+      if (per.size > MAX_TRUCKS) per.delete([...per].sort((a, b) => a[1].updatedAt - b[1].updatedAt)[0][0]);   // never grow without bound
+    }
+    sendJson(res, 200, { stored: next.length, ignored });
+  }
+
   async function putSnapshot(req, res) {
     const body = await jsonBody(req, res); if (body === undefined) return;
     if (!body || typeof body !== 'object' || !body.storm || !Array.isArray(body.sites)) return sendJson(res, 400, { error: 'company, storm and sites are required' });
@@ -383,6 +505,7 @@ input[type=radio]{width:auto;margin:0 .5rem 0 0}
     const stormId = cleanText(body.storm.id, 64);
     if (!stormId) return sendJson(res, 400, { error: 'storm.id is required' });
     const stormName = cleanText(body.storm.name, 80); const expected = cleanText(body.storm.expected, 120);
+    const routeDay = body.storm.kind === 'route';
     const weather = cleanWeather(body.weather);
     const payApps = PAY_APPS.map(([wire, alt, key, label]) => ({ key, label, url: cleanPayUrl(body.tips?.[wire] ?? body.tips?.[alt]) })).filter((g) => g.url);
     // Website tracker sign-in: the business's random salt and, per site, hashes only (never a name or house number).
@@ -403,15 +526,15 @@ input[type=radio]{width:auto;margin:0 .5rem 0 0}
             payUrl: b.status === 'Paid' ? '' : cleanPayUrl(b.payURL ?? b.payUrl) });
         }
       }
-      next.push([s.token, { company, stormId, stormName, expected, label: cleanText(s.label, 120) || 'Your property', status: s.status,
+      next.push([s.token, { company, stormId, stormName, expected, routeDay, label: cleanText(s.label, 120) || 'Your property', status: s.status,
         detail: cleanText(s.detail, 200), eta: cleanText(s.eta, 120), summary: cleanText(s.summary, 160), bills,
         siteLocation: cleanSite(s.siteLocation), stopsAhead: Number.isInteger(s.stopsAhead) && s.stopsAhead >= 0 && s.stopsAhead <= 500 ? s.stopsAhead : null,
-        weather, payApps, reviewURL, lookupSalt, lookup: hash(s.lookup), lookupName: hash(s.lookupName), publishedAt,
+        weather, payApps, reviewURL, lookupSalt, lookup: hash(s.lookup), publishedAt,
         canRequest: s.canRequest === true, updatedAt: now() }]);
     }
     for (const [token, snap] of next) state.snapshots[token] = snap;
     // What the public tips widget (/embed/tips) may show: no addresses, no tokens, counts only.
-    state.public = { company, payApps, stormName, planned: next.filter(([, x]) => x.status === 'planned').length,
+    state.public = { company, payApps, stormName, routeDay, planned: next.filter(([, x]) => x.status === 'planned').length,
       done: next.filter(([, x]) => x.status === 'done').length, updatedAt: now() };
     save();
     sendJson(res, 200, { stored: next.length });
@@ -585,6 +708,7 @@ input[type=radio]{width:auto;margin:0 .5rem 0 0}
         if (!isOwner(req)) return sendJson(res, 401, { error: 'Missing or invalid token' });
         if (req.method === 'PUT' && path === '/v1/portal/snapshot') return await putSnapshot(req, res);
         if (req.method === 'PUT' && path === '/v1/portal/trucks') return await putTrucks(req, res);
+        if (req.method === 'PUT' && path === '/v1/portal/eta') return await putEta(req, res);
         if (req.method === 'GET' && path === '/v1/portal/requests') return getRequests(req, res, url);
         if (req.method === 'POST' && path === '/v1/portal/decisions') return await postDecision(req, res);
         if (req.method === 'POST' && path === '/v1/send/email') return await sendEmail(req, res);
