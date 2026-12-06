@@ -1,0 +1,42 @@
+name: App Store
+
+# Ridgeline Ops listing and App Review, through Apple's API (tools/asc/ridgeline_store.py). Start it by hand:
+# Actions > App Store > Run workflow, branch ridgeline-2.
+#   check  = read only: lists what is ready and what is missing. Changes nothing.
+#   setup  = fills in the listing, screenshots, review notes, free price and the 6 subscriptions. Safe to re-run.
+#   submit = attaches the newest processed 3.0.0 build and sends it with the subscriptions to App Review.
+#            Release is manual: after approval nothing goes live until you press Release in App Store Connect.
+# Uses the existing secrets ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8. Optional secrets for the App Review contact:
+# REVIEW_FIRST_NAME, REVIEW_LAST_NAME, REVIEW_PHONE, REVIEW_EMAIL.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "check (read only), setup (fill in the listing) or submit (send to App Review)"
+        type: choice
+        options: [check, setup, submit]
+        default: check
+
+concurrency:
+  group: app-store-ridgeline
+  cancel-in-progress: false
+
+jobs:
+  store:
+    name: App Store (${{ inputs.action }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - run: pip install --quiet "pyjwt[crypto]" requests
+      - name: ${{ inputs.action }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          REVIEW_FIRST_NAME: ${{ secrets.REVIEW_FIRST_NAME }}
+          REVIEW_LAST_NAME: ${{ secrets.REVIEW_LAST_NAME }}
+          REVIEW_PHONE: ${{ secrets.REVIEW_PHONE }}
+          REVIEW_EMAIL: ${{ secrets.REVIEW_EMAIL }}
+          ACTION: ${{ inputs.action }}
+        run: python3 tools/asc/ridgeline_store.py "$ACTION"

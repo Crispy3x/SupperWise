@@ -48,6 +48,8 @@ targets:
         RidgelineAIAppToken: $(RIDGELINE_AI_APP_TOKEN)
         RidgelineSupabaseURL: $(RIDGELINE_SUPABASE_URL)
         RidgelineSupabaseAnonKey: $(RIDGELINE_SUPABASE_ANON_KEY)
+        RidgelinePortalURL: $(RIDGELINE_PORTAL_URL)
+        RidgelinePortalAppToken: $(RIDGELINE_PORTAL_APP_TOKEN)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.supperwise.app   # reuses the Supperwise App Store record
@@ -55,7 +57,7 @@ targets:
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "5.9"
         DEVELOPMENT_TEAM: ""               # CHANGE: your Apple Developer team ID
-        TARGETED_DEVICE_FAMILY: "1,2"
+        TARGETED_DEVICE_FAMILY: "1"   # iPhone only for the first App Store release (iPads run the iPhone version)
         ENABLE_PREVIEWS: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": App/RidgelineOps-iOS.entitlements   # iPhone: Sign in with Apple only (the main file has Mac sandbox keys)
