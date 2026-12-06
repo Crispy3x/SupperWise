@@ -197,8 +197,9 @@ if version:
         sets = all_pages(f"/v1/appStoreVersionLocalizations/{vloc['id']}/appScreenshotSets")
         iphone = next((s for s in sets if s["attributes"]["screenshotDisplayType"] in ("APP_IPHONE_67", "APP_IPHONE_69")), None)
         shots = all_pages(f"/v1/appScreenshotSets/{iphone['id']}/appScreenshots") if iphone else []
-        names = [s["attributes"].get("fileName") for s in shots]
-        if files and names == files:
+        names = [(s["attributes"].get("fileName"), s["attributes"].get("sourceFileChecksum")) for s in shots]
+        wanted = [(f, hashlib.md5(open(os.path.join(SHOTS, f), "rb").read()).hexdigest()) for f in files]
+        if files and names == wanted:
             done.append(f"{len(files)} iPhone screenshots")
         elif MODE == "setup" and files:
             if not iphone:
@@ -304,8 +305,14 @@ if group:
                     n += 1
             print(f"14-day free trial in {n} territories")
         have = try_call("GET", f"/v1/subscriptions/{sid}/appStoreReviewScreenshot")
-        if (have.get("data") if "_error" not in have else None):
+        old = have.get("data") if "_error" not in have else None
+        new_sum = hashlib.md5(open(REVIEW_SHOT, "rb").read()).hexdigest() if os.path.exists(REVIEW_SHOT) else None
+        if old and old["attributes"].get("sourceFileChecksum") == new_sum:
             print("review screenshot already attached")
+        elif old and new_sum:
+            call("DELETE", f"/v1/subscriptionAppStoreReviewScreenshots/{old['id']}")
+            upload("/v1/subscriptionAppStoreReviewScreenshots", "subscriptionAppStoreReviewScreenshots", "subscription", "subscriptions", sid, REVIEW_SHOT)
+            print("review screenshot replaced")
         elif os.path.exists(REVIEW_SHOT):
             upload("/v1/subscriptionAppStoreReviewScreenshots", "subscriptionAppStoreReviewScreenshots", "subscription", "subscriptions", sid, REVIEW_SHOT)
             print("review screenshot attached")
