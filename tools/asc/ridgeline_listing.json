@@ -71,11 +71,11 @@
   "subscriptionReviewNote": "Auto-renewing subscription for the whole business. Reviewers can open Menu > Business > Subscription; purchases use the sandbox. Max includes everything in Pro, and Pro everything in Solo.",
   "trial": "TWO_WEEKS",
   "subscriptions": [
-    {"productId": "com.supperwise.app.max.monthly",  "name": "Max Monthly",  "period": "ONE_MONTH", "level": 1, "usd": "149.99", "display": "Ridgeline Ops Max",  "description": "Up to 15 crew phones and custom permissions"},
-    {"productId": "com.supperwise.app.max.annual",   "name": "Max Yearly",   "period": "ONE_YEAR",  "level": 1, "usd": "1499.99", "display": "Ridgeline Ops Max (Yearly)", "description": "Up to 15 crew phones and custom permissions"},
-    {"productId": "com.supperwise.app.pro.monthly",  "name": "Pro Monthly",  "period": "ONE_MONTH", "level": 2, "usd": "64.99",  "display": "Ridgeline Ops Pro",  "description": "Every feature for up to 5 crew phones"},
-    {"productId": "com.supperwise.app.pro.annual",   "name": "Pro Yearly",   "period": "ONE_YEAR",  "level": 2, "usd": "649.99", "display": "Ridgeline Ops Pro (Yearly)", "description": "Every feature for up to 5 crew phones"},
-    {"productId": "com.supperwise.app.solo.monthly", "name": "Solo Monthly", "period": "ONE_MONTH", "level": 3, "usd": "29.99",  "display": "Ridgeline Ops Solo", "description": "Every feature for 1 crew phone"},
-    {"productId": "com.supperwise.app.solo.annual",  "name": "Solo Yearly",  "period": "ONE_YEAR",  "level": 3, "usd": "299.99", "display": "Ridgeline Ops Solo (Yearly)", "description": "Every feature for 1 crew phone"}
+    {"productId": "com.supperwise.app.max.monthly",  "name": "Ridgeline Max Monthly",  "period": "ONE_MONTH", "level": 1, "usd": "149.99", "display": "Ridgeline Ops Max",  "description": "Up to 15 crew phones and custom permissions"},
+    {"productId": "com.supperwise.app.max.annual",   "name": "Ridgeline Max Yearly",   "period": "ONE_YEAR",  "level": 1, "usd": "1499.99", "display": "Ridgeline Ops Max (Yearly)", "description": "Up to 15 crew phones and custom permissions"},
+    {"productId": "com.supperwise.app.pro.monthly",  "name": "Ridgeline Pro Monthly",  "period": "ONE_MONTH", "level": 2, "usd": "64.99",  "display": "Ridgeline Ops Pro",  "description": "Every feature for up to 5 crew phones"},
+    {"productId": "com.supperwise.app.pro.annual",   "name": "Ridgeline Pro Yearly",   "period": "ONE_YEAR",  "level": 2, "usd": "649.99", "display": "Ridgeline Ops Pro (Yearly)", "description": "Every feature for up to 5 crew phones"},
+    {"productId": "com.supperwise.app.solo.monthly", "name": "Ridgeline Solo Monthly", "period": "ONE_MONTH", "level": 3, "usd": "29.99",  "display": "Ridgeline Ops Solo", "description": "Every feature for 1 crew phone"},
+    {"productId": "com.supperwise.app.solo.annual",  "name": "Ridgeline Solo Yearly",  "period": "ONE_YEAR",  "level": 3, "usd": "299.99", "display": "Ridgeline Ops Solo (Yearly)", "description": "Every feature for 1 crew phone"}
   ]
 }
