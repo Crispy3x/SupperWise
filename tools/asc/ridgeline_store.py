@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ridgeline Ops in App Store Connect, through Apple's official API. Run from the "App Store" GitHub workflow.
+"""Ridgeline Ops in App Store Connect, through Apple's official API. Run from the TestFlight GitHub workflow (actions store-check, store-setup, store-submit).
 
   python3 tools/asc/ridgeline_store.py check    Read only. Reports what is ready and what is missing.
   python3 tools/asc/ridgeline_store.py setup    Fills in the listing from ridgeline_listing.json: app name, subtitle,

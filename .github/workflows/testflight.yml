@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "upload = build and send to TestFlight. list-certificates = show the team's distribution certificates (changes nothing). clean-ci-certificates = revoke only certificates that CI made and nothing else uses."
+        description: "upload = build and send to TestFlight. store-check = App Store readiness report (changes nothing). store-setup = fill in the listing and subscriptions. store-submit = send to App Review (manual release). list-certificates / clean-ci-certificates = signing housekeeping."
         type: choice
-        options: [upload, list-certificates, clean-ci-certificates]
+        options: [upload, store-check, store-setup, store-submit, list-certificates, clean-ci-certificates]
         default: upload
 
 concurrency:
@@ -18,9 +18,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  store:
+    # Ridgeline Ops listing and App Review through Apple's API (tools/asc/ridgeline_store.py). Release is manual:
+    # after approval nothing goes live until you press Release in App Store Connect.
+    name: App Store (${{ inputs.action }})
+    if: startsWith(inputs.action, 'store-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - run: pip install --quiet "pyjwt[crypto]" requests
+      - name: ${{ inputs.action }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          # Optional: the person App Review contacts. Otherwise fill them in by hand under App Review Information.
+          REVIEW_FIRST_NAME: ${{ secrets.REVIEW_FIRST_NAME }}
+          REVIEW_LAST_NAME: ${{ secrets.REVIEW_LAST_NAME }}
+          REVIEW_PHONE: ${{ secrets.REVIEW_PHONE }}
+          REVIEW_EMAIL: ${{ secrets.REVIEW_EMAIL }}
+          ACTION: ${{ inputs.action }}
+        run: python3 tools/asc/ridgeline_store.py "${ACTION#store-}"
+
   certificates:
     name: Certificates (${{ inputs.action }})
-    if: inputs.action != 'upload'
+    if: inputs.action == 'list-certificates' || inputs.action == 'clean-ci-certificates'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
