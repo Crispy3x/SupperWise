@@ -28,13 +28,19 @@ services:
       - key: AI_APP_DEVICE_BUDGET_USD
         value: "1"           # each phone may use up to $1 of AI a month (several hundred questions)
       - key: AI_APP_MONTHLY_CAP_USD
-        value: "25"          # hard ceiling for all phones together per month
+        value: "300"         # hard ceiling for all phones together per month; raise it as customers grow (each phone is still capped at $1)
       - key: TRUST_PROXY
         value: "1"
       - key: PORTAL_DATA_FILE
         value: /data/portal.json
       - key: AI_USAGE_FILE
         value: /data/ai-usage.json
+      - key: PUBLIC_URL
+        value: https://ridgelineops.app
+      - key: SUPPORT_EMAIL
+        sync: false          # the address shown on /support and /privacy, and where Fleet quote requests go
+      - key: APP_STORE_URL
+        sync: false          # leave empty until the app is live; then paste its App Store link
       - key: RESEND_API_KEY
         sync: false
       - key: FROM_EMAIL
