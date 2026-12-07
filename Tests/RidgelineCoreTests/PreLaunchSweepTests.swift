@@ -40,16 +40,20 @@ final class PreLaunchSweepTests: XCTestCase {
 
     func testThePrivacyTextSaysWhatTheAppReallyDoes() {
         let p = LegalText.privacy
-        // Each way the assistant can reach Anthropic, and what the built-in server keeps.
-        for fact in ["your own Anthropic key", "through your own server", "Ridgeline Ops assistant server", "does not store it",
+        // Each way the assistant can reach Anthropic, what the built-in server keeps, and how it applies the plan's AI allowance.
+        for fact in ["through your own server", "Ridgeline Ops assistant server", "does not store it", "App Store subscription receipt", "signed by Apple",
                      "Client phone numbers and email addresses are not sent",
                      // Things that stay on the device.
                      "expenses and receipt photos", "Contacts you pick", "never reads the rest of your address book", "notifications made on your device",
                      // Where everything else goes.
                      "Apple Maps", "National Weather Service", "email provider", "Purchases are handled by Apple", "We do not sell your data",
-                     "Delete my account and data", "hosted by Supabase", "one-way hashes"] {
+                     "Delete my account and data", "hosted by Supabase", "one-way hashes",
+                     // Client activity behind the owner's notifications, and where notifications come from.
+                     "records which buttons a client taps on their page", "for up to 30 days, so your business can be notified",
+                     "never whether a tip was paid or how much", "no push notification service is used"] {
             XCTAssertTrue(p.contains(fact), fact)
         }
+        XCTAssertFalse(p.contains("Anthropic key"))                                                     // people cannot paste their own key any more
         XCTAssertFalse(p.contains("\\")); XCTAssertFalse(p.contains("`"))                                 // the server shows the same text from JavaScript
         for step in ["Subscriptions", "Restore purchases", "Delete my account and data"] { XCTAssertTrue(LegalText.support.contains(step), step) }
         XCTAssertEqual(StoreProducts.termsURL, "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")
@@ -59,10 +63,12 @@ final class PreLaunchSweepTests: XCTestCase {
         // Nothing that was never built is offered as a feature.
         let names = Set(Feature.allCases.map(\.rawValue))
         for ghost in ["subManagement", "quickBooksSync", "marketing"] { XCTAssertFalse(names.contains(ghost), ghost) }
-        // What Max adds: custom permissions and a bigger team. Everything else is in every plan.
+        // What Max adds: custom permissions and a bigger team.
         let maxOnly = Feature.allCases.filter { Entitlements.requiredTier(for: $0) == .max }
         XCTAssertEqual(Set(maxOnly), [.rolesAndReports, .stormAutomation])
         XCTAssertEqual(Entitlements.requiredTier(for: .routeOptimizer), .solo)
+        // What Pro adds over Solo: email blasts to client lists.
+        XCTAssertEqual(Feature.allCases.filter { Entitlements.requiredTier(for: $0) == .pro }, [.clientBroadcasts])
         XCTAssertLessThan(TeamRules.employeeLimit(for: .solo), TeamRules.employeeLimit(for: .pro))
         XCTAssertLessThan(TeamRules.employeeLimit(for: .pro), TeamRules.employeeLimit(for: .max))
         // Six products: Solo, Pro and Max, monthly and yearly, and every one maps back to its plan.

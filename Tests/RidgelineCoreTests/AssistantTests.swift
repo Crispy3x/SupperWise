@@ -71,11 +71,12 @@ final class AssistantTests: XCTestCase {
         var d = world()
         XCTAssertEqual(Set(AssistantTools.definitions(for: d).map(\.name)),
                        ["get_schedule", "list_clients", "add_client", "create_job", "update_job_status", "list_invoices", "create_invoice", "send_invoice", "plan_route", "get_weather",
-                        "record_payment", "get_revenue", "send_reminders", "list_requests", "answer_request", "send_season_links", "bill_finished_jobs"])
+                        "record_payment", "get_revenue", "send_reminders", "list_requests", "answer_request", "send_season_links", "bill_finished_jobs",
+                        "build_route", "list_routes", "start_route"])
         XCTAssertLessThanOrEqual(AssistantTools.definitions(for: d).count, 20)
         let crew = try addMember(&d, "Dana")
         d.session = AppSession(role: .employee, memberID: crew.id, startedAt: now)
-        XCTAssertEqual(Set(AssistantTools.definitions(for: d).map(\.name)), ["get_schedule", "update_job_status", "plan_route", "get_weather"])
+        XCTAssertEqual(Set(AssistantTools.definitions(for: d).map(\.name)), ["get_schedule", "update_job_status", "plan_route", "get_weather", "list_routes", "start_route"])
         // Even if the assistant names a tool it was not offered, the app refuses.
         guard case .error(let why) = run("send_invoice", ["invoice_number": .string("INV-1")], &d) else { return XCTFail() }
         XCTAssertTrue(why.contains("not allowed"))
@@ -591,7 +592,42 @@ final class AssistantTests: XCTestCase {
         let http = ScriptedHTTP()
         http.body = Data(#"{"enabled":true,"model":"x","usedPercent":42}"#.utf8)
         let s = try await ServerAssistantTransport(baseURL: URL(string: "https://example.com")!, token: "t", client: http).status()
-        XCTAssertTrue(s.enabled); XCTAssertEqual(s.usedPercent, 42)
+        XCTAssertTrue(s.enabled); XCTAssertEqual(s.usedPercent, 42); XCTAssertNil(s.plan)
+    }
+
+    func testBuiltInRequestsCarryTheBusinessKeyAndThePlanReceipt() async throws {
+        let http = ScriptedHTTP()
+        http.body = Data(#"{"enabled":true,"model":"x","usedPercent":30,"plan":"pro","resetsOn":"2027-02-01"}"#.utf8)
+        let t = ServerAssistantTransport(baseURL: URL(string: "https://example.com")!, token: "t", client: http, deviceID: "11111111-2222-3333-4444-555555555555",
+                                         businessKey: "crew-or-business-key", planProof: "header.payload.signature")
+        let s = try await t.status()
+        XCTAssertEqual(s.plan, "pro"); XCTAssertEqual(s.usedPercent, 30)
+        let req = http.requests[0]
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-Ridgeline-Business"), "crew-or-business-key")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-Ridgeline-Plan"), "header.payload.signature")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-Ridgeline-Device"), "11111111-2222-3333-4444-555555555555")
+        // Without them (a crew phone has no receipt; a phone with no tracker key has neither), the headers are left out.
+        let plain = ServerAssistantTransport(baseURL: URL(string: "https://example.com")!, token: "t", client: http, businessKey: "", planProof: nil)
+        _ = try await plain.status()
+        XCTAssertNil(http.requests[1].value(forHTTPHeaderField: "X-Ridgeline-Business"))
+        XCTAssertNil(http.requests[1].value(forHTTPHeaderField: "X-Ridgeline-Plan"))
+    }
+
+    func testTheAllowanceLeftIsSaidInPlainWords() {
+        XCTAssertEqual(AssistantAllowance.leftText(usedPercent: 30), "About 70% of this month's AI left")
+        XCTAssertEqual(AssistantAllowance.leftText(usedPercent: 0), "All of this month's AI allowance is left.")
+        XCTAssertEqual(AssistantAllowance.leftText(usedPercent: 2), "About 90% of this month's AI left")
+        XCTAssertEqual(AssistantAllowance.leftText(usedPercent: 98), "About 10% of this month's AI left")
+        XCTAssertEqual(AssistantAllowance.leftText(usedPercent: 100), "This month's AI allowance is used up.")
+        XCTAssertEqual(AssistantAllowance.leftText(usedPercent: 140), "This month's AI allowance is used up.")
+    }
+
+    func testTheLimitMessageFromTheServerIsShownAsALimit() async {
+        let http = ScriptedHTTP()
+        http.status = 429
+        http.body = Data(#"{"error":"Your plan's AI allowance for this month is used up. It resets on January 1.","usedPercent":100}"#.utf8)
+        do { _ = try await ServerAssistantTransport(baseURL: URL(string: "https://example.com")!, token: "t", client: http).send(messages: [.user("x")], tools: [], context: ""); XCTFail() }
+        catch { XCTAssertEqual(error as? AssistantError, .limit("Your plan's AI allowance for this month is used up. It resets on January 1.")) }
     }
 
     // MARK: money, requests

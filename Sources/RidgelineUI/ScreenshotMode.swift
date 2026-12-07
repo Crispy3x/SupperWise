@@ -62,8 +62,33 @@ enum ScreenshotMode {
         d.setRouteOrder(plan.stops.map(\.stop.id), on: today, optimized: true)
     }
 
+    /// Drive mode's picture: the first stop has a gate code and a note from the last visit, as a crew would see them.
+    static func addDriveNotes(_ d: inout AppData, today: Date) {
+        guard let first = d.orderedPlannerStops(on: today).first,
+              let siteID = d.jobs.first(where: { $0.id == first.id })?.siteID else { return }
+        try? d.setSiteInstructions(siteID: siteID, instructions: "Gate code 4411. Pile snow left of the garage, not on the lawn.")
+        d.visitLog.append(VisitRecord(siteID: siteID, crewMemberName: "Sam", stormID: "Sample storm", arrival: today.addingTimeInterval(-3 * 86_400),
+                                      note: "Dog in the back yard. Close the side gate."))
+    }
+
+    /// The Invoices picture: besides the paid, sent and overdue ones every shot has, a part-paid invoice and a draft.
+    static func addInvoiceSamples(_ d: inout AppData, prices: [ServicePrice]) {
+        guard prices.count > 1 else { return }
+        let rest = Array(d.customers.dropFirst(3).prefix(2))
+        for (i, c) in rest.enumerated() {
+            let picks = [QuickInvoicePick(service: prices[(i + 1) % prices.count], quantity: 2 + i)]
+            let issued = Date().addingTimeInterval(Double(-i - 2) * 86_400)
+            guard let inv = try? d.createQuickInvoice(customerID: c.id, picks: picks, now: issued),
+                  let idx = d.invoices.firstIndex(where: { $0.id == inv.id }) else { continue }
+            if i == 0 {
+                try? d.invoices[idx].markSent(at: issued)
+                try? d.invoices[idx].record(ManualPayment(amount: Money(cents: inv.total.cents / 2), date: Date(), method: .card))
+            }
+        }
+    }
+
     /// Screens shown on their own, outside the main shell.
-    static let standalone: Set<String> = ["welcome", "onboarding", "clientDetail", "invoices", "quickInvoice", "jobEditor", "jobDetail", "invoiceDetail", "stormStart", "addMember", "paywall"]
+    static let standalone: Set<String> = ["welcome", "onboarding", "clientDetail", "invoices", "quickInvoice", "jobEditor", "jobDetail", "invoiceDetail", "stormStart", "addMember", "paywall", "timeClockPin", "memberPin", "timesheetEdit", "reports", "transactions", "customers", "broadcast", "taxCurrency"]
 
     @MainActor static func prepare(_ model: AppModel) {
         guard let shot else { return }
@@ -95,7 +120,10 @@ enum ScreenshotMode {
                               durationMinutes: 45, now: Date())
         }
         if let first = d.jobs.first { try? d.setJobStatus(.done, id: first.id) }
-        if shot.hasPrefix("route") { addRouteDay(&d, today: today, at: at) }
+        if shot.hasPrefix("route") || shot.hasPrefix("drive") { addRouteDay(&d, today: today, at: at) }
+        if shot.hasPrefix("drive") { addDriveNotes(&d, today: today) }
+        if shot == "savedRoutes" || shot == "aiRoute" { addRouteDay(&d, today: today, at: at) }   // SavedRoutesViews.swift
+        if shot == "savedRoutes" { addSavedRouteSamples(&d) }
         _ = try? d.addJob(title: "Order more salt", start: at(0, 15), isTask: true, now: Date())
         let prices = d.priceList
         for (i, c) in d.customers.prefix(3).enumerated() where !prices.isEmpty {
@@ -106,9 +134,36 @@ enum ScreenshotMode {
                 if i == 0 { try? d.invoices[idx].record(ManualPayment(amount: inv.total, date: Date().addingTimeInterval(-86_400), method: .check)) }
             }
         }
+        if shot == "invoices" { addInvoiceSamples(&d, prices: prices) }
+        if shot == "weather" {
+            // Four big lots with deeper triggers, so the snowfall card shows some sites still under theirs.
+            let lots: [(String, String)] = [("Northgate Mall", "2400 Northgate Dr"), ("St. Mary's Church", "55 Chapel Rd"),
+                                            ("Riverside Apartments", "300 River Pkwy"), ("Hilltop Storage", "18 Summit Ln")]
+            for (i, lot) in lots.enumerated() {
+                let c = Customer(name: lot.0, phone: AppData.samplePhone)
+                d.customers.append(c)
+                d.sites.append(Site(customerID: c.id, address: lot.1, latitude: AppData.sampleYard.latitude - 0.02 + Double(i) * 0.01,
+                                    longitude: AppData.sampleYard.longitude + 0.05, priority: 2, triggerInches: 6))
+            }
+        }
+        if shot.hasPrefix("timeClock") || shot == "memberPin" || shot == "timesheetEdit" { addClockTeam(&d) }
+        if shot == "timesheetEdit" { addEditedShift(&d, today: today) }
+        if shot == "reports" { ReportsSample.add(to: &d, now: Date()) }   // ReportsSnapshot.swift: fifteen months of made-up numbers
+        if shot == "customers" || shot == "broadcast" || shot == "clients" { addBlastSamples(&d) }   // ClientsPage.swift
+        if shot == "transactions" { addLedgerSamples(&d, at: at) }   // TransactionsView.swift
+        if shot == "taxCurrency", let mn = TaxSuggestion.suggest(country: "US", region: "MN") {   // TaxCurrencySettingsView.swift
+            var t = TaxSettings(taxID: "MN Tax ID 1234567")
+            t.adopt(mn, force: true)
+            t.enabled = true
+            d.profile.taxSettings = t
+            d.profile.currencySettings = CurrencySettings(code: "USD", source: .suggested)
+        }
         model.data = d
+        if shot == "weather" { model.useSampleWeather() }   // AppModel+Weather.swift: a storm day, never fetched
+        if shot == "notifications" || shot == "notificationSettings" { addNotificationSamples(model) }   // ActivityNotifier.swift
+        if shot == "aiRoute" { addAssistantRouteSample(model) }   // SavedRoutesViews.swift
         if shot == "assistant" {
-            model.ownAssistantKeySet = true
+            model.screenshotAssistantReady = true
             model.assistantLines = [
                 AssistantLine(kind: .user, text: "What's on for today?"),
                 AssistantLine(kind: .assistant, text: "You have 4 jobs today. Plow and salt at Lakeside Clinic is done. Next is Plow driveway at Oak Ridge HOA at 8:15 AM, then Pat Miller at 9:00 and Sam's Auto at 10:30."),
@@ -118,11 +173,84 @@ enum ScreenshotMode {
         }
     }
 
+    /// Notifications switched on, and a client tip, a client note and a weather alert in the list, written the way the app
+    /// writes real ones (RidgelineCore/PhoneNotifications.swift).
+    @MainActor static func addNotificationSamples(_ model: AppModel) {
+        var d = model.data
+        d.profile.remindersEnabled = true
+        d.notificationSettings.morningOutlook = true
+        let now = Date()
+        func who(_ name: String) -> (String, UUID?) {
+            guard let c = d.customers.first(where: { $0.name == name }) else { return (name, nil) }
+            let address = d.sites.first { $0.customerID == c.id }?.address ?? ""
+            return (address.isEmpty ? name : "\(name) \u{00B7} \(address)", c.id)
+        }
+        let pat = who("Pat Miller"), clinic = who("Lakeside Clinic")
+        let alert = WeatherAlertInfo(id: "sample", event: "Winter Storm Warning", severity: "Severe",
+                                     headline: "Winter Storm Warning until 6 PM tomorrow. Snow 5 to 8 inches, gusts to 35 mph.")
+        var items = WeatherNotifyRules.items(alerts: [alert], forecast: nil, data: d, now: now.addingTimeInterval(-25 * 60))
+        items.append(ActivityItem(id: "client.sample-tip", kind: .tip, at: now.addingTimeInterval(-12 * 60), title: pat.0,
+                                  body: ClientActivity.wording(kind: .tip, text: nil, request: nil), customerID: pat.1))
+        items.append(ActivityItem(id: "client.sample-note", kind: .note, at: now.addingTimeInterval(-48 * 60), title: clinic.0,
+                                  body: ClientActivity.wording(kind: .note, text: "Thanks for the early push! The lot was clear before our first patients.", request: nil),
+                                  customerID: clinic.1))
+        ActivityFeed.add(items, to: &d, now: now)
+        model.data = d
+    }
+
+    /// Three crew members with time clock PINs (TimeClockPINViews.swift), one of them on the clock.
+    static func addClockTeam(_ d: inout AppData) {
+        // Few hashing rounds: a debug build hashes slowly, and the picture is taken 3 seconds after launch.
+        var g = SystemRandomNumberGenerator()
+        for (name, pin) in [("Dana Reyes", "4821"), ("Sam Ortiz", "3907"), ("Lee Park", "6150")] {
+            let m = TeamMember(name: name, role: .crewMember, status: .active, createdAt: Date(), joinedAt: Date())
+            d.team.append(m)
+            try? d.setClockPIN(pin, forMember: m.id, iterations: 10, using: &g)
+        }
+        try? d.clockIn(member: "Sam Ortiz", siteID: d.sites.first?.id, now: Date().addingTimeInterval(-95 * 60))
+    }
+
+    /// A week of money in and out for the Transactions picture: part payments, expenses and two shifts of crew pay.
+    static func addLedgerSamples(_ d: inout AppData, at: (Int, Int, Int) -> Date) {
+        let methods: [PaymentMethod] = [.card, .cash, .bankTransfer]
+        for (i, inv) in d.invoices.enumerated() where i < 3 && inv.balance.cents > 0 {
+            try? d.invoices[i].record(ManualPayment(amount: inv.balance.percent(i == 1 ? 50 : 100), date: at(-i, 10 + i, 20),
+                                                    method: methods[i % methods.count], note: i == 1 ? "Half now, half after the next storm" : ""))
+        }
+        try? d.saveExpense(Expense(date: at(0, 7, 5), category: .fuel, amount: Money(cents: 8_642), vendor: "Shell"))
+        try? d.saveExpense(Expense(date: at(-1, 15, 40), category: .saltAndMaterials, amount: Money(cents: 41_250), vendor: "Northland Salt Supply",
+                                   note: "2 tons bulk rock salt"))
+        try? d.saveExpense(Expense(date: at(-2, 17, 0), mileage: MileageTrip(miles: 38, centsPerMile: 70), note: "Supply runs"))
+        try? d.saveExpense(Expense(date: at(-3, 12, 0), category: .repairs, amount: Money(cents: 18_900), vendor: "Mike's Small Engine",
+                                   note: "Blower carburetor"))
+        let dana = TeamMember(name: "Dana Reyes", role: .crewMember, status: .active, createdAt: Date(), joinedAt: Date(), hourlyRate: Money(dollars: 24))
+        d.team.append(dana)
+        d.timeEntries.append(TimeEntry(memberName: dana.name, start: at(-1, 4, 30), end: at(-1, 11, 0), siteID: d.sites.first?.id))
+        d.timeEntries.append(TimeEntry(memberName: dana.name, start: at(-3, 5, 0), end: at(-3, 9, 15)))
+    }
+
+    /// Yesterday's shift for Dana, fixed by the owner once (TimesheetEdits.swift), for the timesheet edit picture.
+    static func addEditedShift(_ d: inout AppData, today: Date) {
+        let cal = Calendar.current
+        let day = cal.date(byAdding: .day, value: -1, to: today) ?? today
+        func at(_ h: Int, _ m: Int) -> Date { cal.date(byAdding: .minute, value: h * 60 + m, to: day) ?? day }
+        let entry = TimeEntry(memberName: "Dana Reyes", start: at(6, 58), end: at(19, 40), siteID: d.sites.first?.id)
+        d.timeEntries.append(entry)
+        try? d.editTimeEntry(id: entry.id, start: at(6, 58), end: at(15, 30), siteID: entry.siteID, by: "Owner",
+                             reason: "Forgot to clock out, left at 3:30", now: at(20, 5))
+    }
+
     @MainActor @ViewBuilder static func standaloneView(_ model: AppModel) -> some View {
         switch shot {
+        case "timesheetEdit":
+            if let e = model.data.timeEntries.first(where: { $0.isEdited }) { TimeEntryEditSheet(target: .edit(e.id)) }
+        case "timeClockPin": TimeClockView()
+        case "memberPin":
+            if let m = model.data.team.first { NavigationStack { MemberDetailView(memberID: m.id).pageBackground() } }
         case "clientDetail":
             if let c = model.data.customers.first { NavigationStack { ClientDetailView(customerID: c.id).pageBackground() } }
         case "invoices": NavigationStack { InvoicesView().environment(\.embeddedInStack, true) }
+        case "transactions": NavigationStack { TransactionsView().environment(\.embeddedInStack, true) }
         case "quickInvoice": QuickInvoiceSheet()
         case "jobEditor": JobEditorSheet()
         case "jobDetail":
@@ -132,6 +260,10 @@ enum ScreenshotMode {
         case "stormStart": StartStormSheet()
         case "addMember": AddMemberSheet()
         case "paywall": PaywallGate()
+        case "taxCurrency": NavigationStack { TaxCurrencySettingsView().pageBackground() }
+        case "reports": NavigationStack { ReportsView().environment(\.embeddedInStack, true) }
+        case "customers": ClientsTabView()
+        case "broadcast": blastSheet(model)
         default: EmptyView()
         }
     }

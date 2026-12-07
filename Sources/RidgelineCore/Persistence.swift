@@ -31,6 +31,8 @@ public struct AppData: Equatable, Codable, Sendable {
     public var broadcastLog: [BroadcastRecord] = []
     public var serviceRequests: [ServiceRequest] = []
     public var broadcastSettings = BroadcastSettings()
+    /// Email blasts sent to clients and each client's unsubscribe token (see ClientBlast.swift).
+    public var clientBlasts = ClientBlastState()
     public var profile = BusinessProfile()
     public var account: AccountProfile?
     public var reminderLog: [ReminderRecord] = []
@@ -66,6 +68,16 @@ public struct AppData: Equatable, Codable, Sendable {
     public var teamSync: TeamSyncState? = nil
     /// Random value made once (32 hex characters) for the website tracker sign-in hashes (see PortalLookup.swift). Empty until first publish.
     public var portalLookupSalt: String = ""
+    /// Which notifications this phone shows (see PhoneNotifications.swift). Defaults for older saved files.
+    public var notificationSettings = NotificationSettings()
+    /// Client activity and weather items already seen, for the Notifications list and so nothing is announced twice.
+    public var activity = ActivityState()
+    /// The owner's own time clock PIN, as a salted one-way hash (see ClockPIN.swift). Kept on this phone only, never synced.
+    public var ownerClockPIN: OwnerClockPIN? = nil
+    /// Time entries an owner or manager deleted, kept with who, when and why, so timesheet edits stay auditable (see TimesheetEdits.swift).
+    public var deletedTimeEntries: [TimeEntry] = []
+    /// Named routes like "Crew 1" (see SavedRoutes.swift). Kept on this device only; not part of team sync yet.
+    public var savedRoutes: [SavedRoute] = []
 
     public init() {}
 
@@ -96,6 +108,7 @@ public struct AppData: Equatable, Codable, Sendable {
         broadcastLog = try c.decodeIfPresent([BroadcastRecord].self, forKey: .broadcastLog) ?? []
         serviceRequests = try c.decodeIfPresent([ServiceRequest].self, forKey: .serviceRequests) ?? []
         broadcastSettings = try c.decodeIfPresent(BroadcastSettings.self, forKey: .broadcastSettings) ?? BroadcastSettings()
+        clientBlasts = (try? c.decodeIfPresent(ClientBlastState.self, forKey: .clientBlasts)) ?? ClientBlastState()
         profile = try c.decodeIfPresent(BusinessProfile.self, forKey: .profile) ?? BusinessProfile()
         account = try c.decodeIfPresent(AccountProfile.self, forKey: .account)
         reminderLog = try c.decodeIfPresent([ReminderRecord].self, forKey: .reminderLog) ?? []
@@ -115,6 +128,11 @@ public struct AppData: Equatable, Codable, Sendable {
         routeOrders = try c.decodeIfPresent([SavedRouteOrder].self, forKey: .routeOrders) ?? []
         teamSync = try c.decodeIfPresent(TeamSyncState.self, forKey: .teamSync)
         portalLookupSalt = try c.decodeIfPresent(String.self, forKey: .portalLookupSalt) ?? ""
+        notificationSettings = try c.decodeIfPresent(NotificationSettings.self, forKey: .notificationSettings) ?? NotificationSettings()
+        activity = (try? c.decodeIfPresent(ActivityState.self, forKey: .activity)) ?? ActivityState()
+        ownerClockPIN = try? c.decodeIfPresent(OwnerClockPIN.self, forKey: .ownerClockPIN)
+        deletedTimeEntries = (try? c.decodeIfPresent([TimeEntry].self, forKey: .deletedTimeEntries)) ?? []
+        savedRoutes = (try? c.decodeIfPresent([SavedRoute].self, forKey: .savedRoutes)) ?? []
     }
 }
 

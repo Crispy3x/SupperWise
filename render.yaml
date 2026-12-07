@@ -21,27 +21,37 @@ services:
         generateValue: true  # the owner token for the app's Settings (client pages, email)
       - key: AI_APP_TOKENS
         generateValue: true  # built into the app so the assistant works with no setup; reaches only the assistant
+      - key: PORTAL_APP_TOKENS
+        generateValue: true  # built into the app so the client tracker works with no setup; may only register a business, which gets its own key
       - key: AI_MODEL
         value: claude-haiku-5-5
       - key: AI_MAX_TOKENS
         value: "16000"       # room for the assistant to think and use tools in one answer
+      - key: AI_BUDGET_PERCENT
+        value: "15"          # each business may use AI worth up to 15% of its plan's monthly price, shared by all its phones
+      - key: AI_TRIAL_BUDGET_USD
+        value: "1"           # a business with no plan yet (free trial) gets $1 of AI a month
       - key: AI_APP_DEVICE_BUDGET_USD
-        value: "1"           # each phone may use up to $1 of AI a month (several hundred questions)
+        value: "1"           # a phone with no client tracker key yet may use up to $1 of AI a month (several hundred questions)
       - key: AI_APP_MONTHLY_CAP_USD
-        value: "300"         # hard ceiling for all phones together per month; raise it as customers grow (each phone is still capped at $1)
+        value: "300"         # hard ceiling for all businesses and phones together per month
       - key: TRUST_PROXY
         value: "1"
       - key: PORTAL_DATA_FILE
         value: /data/portal.json
       - key: AI_USAGE_FILE
         value: /data/ai-usage.json
-      - key: PUBLIC_URL
-        value: https://ridgelineops.app
-      - key: SUPPORT_EMAIL
-        sync: false          # the address shown on /support and /privacy, and where Fleet quote requests go
-      - key: APP_STORE_URL
-        sync: false          # leave empty until the app is live; then paste its App Store link
       - key: RESEND_API_KEY
         sync: false
       - key: FROM_EMAIL
         sync: false
+      - key: EMAIL_DAILY_CAP
+        value: "5000"        # all invoice, blast and feedback email per day for the whole server; keep at or under your Resend plan's daily allowance
+      - key: PORTAL_COMPANY_EMAIL_DAILY_CAP
+        value: "500"         # per business per day, invoices and client email blasts together
+      - key: PUBLIC_URL
+        value: https://ridgelineops.app
+      - key: SUPPORT_EMAIL
+        sync: false          # the address shown on /support and /privacy, where Fleet quote requests and in-app feedback go
+      - key: APP_STORE_URL
+        sync: false          # leave empty until the app is live; then paste its App Store link

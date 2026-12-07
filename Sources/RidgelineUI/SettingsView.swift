@@ -39,6 +39,7 @@ struct SettingsView: View {
         ScreenStack {
             AppPage(title: "Settings", icon: "gearshape.fill") {
                 accountAndAbout
+                FeedbackSettingsCard()   // FeedbackViews.swift: Suggest a feature, Report a problem, Feedback prompts
                 TeamSyncCard()        // TeamSyncViews.swift: hidden when team sync is off
                 RemindersSettingsCard()
                 tippingAndBusiness
@@ -49,9 +50,6 @@ struct SettingsView: View {
                 drivingAndServer
                 costsAndFees
                 dataAndPlan
-                if model.data.can(.manageSettings) {
-                    CardGroup(title: "Assistant (advanced)", footer: "Optional. Most people leave this empty.") { AssistantKeyCard() }
-                }
             }
             .onChange(of: model.data) {
                 // Files prepared earlier no longer match the data once it changes.
@@ -96,6 +94,11 @@ struct SettingsView: View {
                     CardLinkRow(icon: "person.crop.circle", tint: .purple, title: "Profile and sign-in")
                 }
                 .buttonStyle(.plain)
+                RowDivider()
+                NavigationLink { TaxCurrencySettingsView().circleBack() } label: {   // TaxCurrencySettingsView.swift
+                    CardLinkRow(icon: "percent", tint: .green, title: "Tax & currency", detail: model.data.taxSettings.enabled ? "\(model.data.taxSettings.label) \(TaxSettings.percentText(model.data.taxSettings.rateMillipercent)) \u{00B7} \(model.data.currency.code)" : "No tax \u{00B7} \(model.data.currency.code)")
+                }
+                .buttonStyle(.plain)
             }
         }
         CardGroup(title: "About") {
@@ -113,6 +116,11 @@ struct SettingsView: View {
             RowDivider()
             NavigationLink { LegalView(title: "Support", text: LegalText.support).circleBack() } label: {
                 CardLinkRow(icon: "questionmark.circle", tint: .orange, title: "Support")
+            }
+            .buttonStyle(.plain)
+            RowDivider()
+            NavigationLink { WhatsNewView(notes: ReleaseNotes.all).circleBack() } label: {   // WhatsNewView.swift
+                CardLinkRow(icon: "party.popper", tint: .pink, title: "What's New", detail: "Every update, newest first")
             }
             .buttonStyle(.plain)
         }
@@ -134,10 +142,18 @@ struct SettingsView: View {
                                   help: "Leave empty to hide Cash App.", keyPath: \.cashAppLink)
             }
         }
+        CardGroup(title: "Appearance",
+                  footer: "Match my device follows the iPhone's Light and Dark setting, including automatic sunset switching.") {
+            Toggle("Match my device",
+                   isOn: binding({ model.data.profile.appearance == "system" },
+                                 { model.data.profile.appearance = $0 ? "system" : "dark" }))
+            if model.data.profile.appearance != "system" {
+                Toggle("Dark mode",
+                       isOn: binding({ model.data.profile.appearance != "light" },
+                                     { model.data.profile.appearance = $0 ? "dark" : "light" }))
+            }
+        }
         CardGroup(title: "Business") {
-            PillMenu(label: "Appearance",
-                     options: [("dark", "Dark"), ("light", "Light"), ("system", "Match my device")],
-                     selection: binding({ model.data.profile.appearance ?? "dark" }, { model.data.profile.appearance = $0 }))
             PillMenu(label: "Color",
                      options: AppData.accentColors.map { ($0, $0.capitalized) },
                      selection: binding({ model.data.profile.accentColor }, { model.data.profile.accentColor = $0 }))

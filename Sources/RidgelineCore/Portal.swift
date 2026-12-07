@@ -33,6 +33,11 @@ public struct PortalBill: Codable, Equatable, Sendable {
     public let due: String
     /// The owner's own payment link, only on bills that still need paying.
     public let payURL: String?
+    /// The total in the currency's smallest unit, its ISO code and decimals, so the server writes it with `Intl.NumberFormat`.
+    /// Nil when amounts are hidden (and from older apps): the server shows `total` as sent.
+    public var amountMinor: Int? = nil
+    public var currency: String? = nil
+    public var minorUnits: Int? = nil
 }
 
 public struct PortalSiteSnapshot: Codable, Equatable, Sendable {
@@ -360,9 +365,12 @@ extension PortalSnapshotBuilder {
                 let state = inv.status(now: now)
                 let status = state == .paid ? "Paid" : (state == .overdue ? "Overdue" : "Due")
                 let label = inv.lines.count == 1 ? inv.lines[0].description : "\(inv.lines.count) items"
-                return PortalBill(number: inv.number, label: label, total: data.profile.portalShowsAmounts ? inv.total.formatted : "",
+                return PortalBill(number: inv.number, label: label, total: data.profile.portalShowsAmounts ? inv.total.formatted(in: data.currency) : "",
                                   status: status, due: state == .paid ? "" : "Due \(f.string(from: inv.dueDate))",
-                                  payURL: state == .paid ? nil : data.profile.payLink.flatMap(PayLink.clean))
+                                  payURL: state == .paid ? nil : data.profile.payLink.flatMap(PayLink.clean),
+                                  amountMinor: data.profile.portalShowsAmounts ? inv.total.cents : nil,
+                                  currency: data.profile.portalShowsAmounts ? data.currency.code : nil,
+                                  minorUnits: data.profile.portalShowsAmounts ? data.currency.minorUnits : nil)
             }
     }
 
@@ -484,6 +492,15 @@ public struct PortalClient: Sendable {
         let data = try await send(request("GET", "v1/portal/requests", query: query))
         guard let wire = try? JSONDecoder().decode(Wire.self, from: data) else { throw PortalError.unreadable }
         return wire.requests
+    }
+
+    /// Client activity on this business's pages after `cursor` (GET /v1/portal/events): taps on Tip, Send a coffee and
+    /// Leave a review, notes and requests. Page tokens only; the app names the client. Without a cursor, the newest 100.
+    public func fetchClientEvents(after cursor: Int?) async throws -> TrackerEventPage {
+        let query = cursor.map { [URLQueryItem(name: "after", value: String(max(0, $0)))] } ?? []
+        let data = try await send(request("GET", "v1/portal/events", query: query))
+        guard let page = try? JSONDecoder().decode(TrackerEventPage.self, from: data) else { throw PortalError.unreadable }
+        return page
     }
 
     public func decide(remoteRequestID: String, accept: Bool, message: String) async throws {

@@ -118,6 +118,7 @@ struct WelcomeFlowView: View {
                 .lineLimit(2...4)
                 .textFieldStyle(.roundedBorder)
             PayLinkField(link: $answers.payLink)
+            OnboardingTaxCard(answers: $answers, depot: answers.homeBase)   // suggested tax and currency (TaxCurrencySettingsView.swift)
         case .messages:
             Toggle("Show the message-clients option on the Storm screen", isOn: $answers.stormMessagesOn)
             Text("Nothing is sent by itself. You review every message before it goes.").font(.footnote).foregroundStyle(.secondary)
@@ -209,9 +210,9 @@ struct PlanChoiceCards: View {
             card(.solo, name: "Solo", blurb: "Everything to run your route: clients, jobs, quotes, invoices, time clock and proof of service.",
                  points: ["1 crew phone, office seats free", "Route planning with Apple Maps", "Client pages and storm messages"])
             card(.pro, name: "Pro", blurb: "Everything in Solo for a growing team.",
-                 points: ["Up to \(TeamRules.employeeLimit(for: .pro)) crew phones", "Route planning with Apple Maps", "Client pages and storm messages"])
+                 points: ["Up to \(TeamRules.employeeLimit(for: .pro)) crew phones", "Email blasts to client lists", "Client pages and storm messages"])
             card(.max, name: "Max", blurb: "For bigger operations that want more control.",
-                 points: ["Up to \(TeamRules.employeeLimit(for: .max)) crew phones", "Roles with custom permissions"])
+                 points: ["Up to \(TeamRules.employeeLimit(for: .max)) crew phones", "Everything in Pro", "Roles with custom permissions"])
             Text("Free for \(Pricing.trialDays) days with everything unlocked. You pay for the plan. Your employees never pay.")
                 .font(.footnote).foregroundStyle(.secondary)
         }

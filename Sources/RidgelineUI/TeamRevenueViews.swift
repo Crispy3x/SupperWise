@@ -24,6 +24,9 @@ struct TeamView: View {
                         TeamRowCard(icon: "clock", tint: .green, title: "Timesheets", badge: 0, chevron: "chevron.right")
                     }
                     .buttonStyle(.plain)
+                    if model.data.isOwnerSession && !model.previewingEmployee && !model.data.team.isEmpty {
+                        OwnerPINCard()   // TimeClockPINViews.swift: the owner's own clock PIN, owner only
+                    }
                     Button { withAnimation { showInvites.toggle() } } label: {
                         TeamRowCard(icon: "person.badge.plus", tint: Theme.accent(model.data.profile.accentColor), title: "Pending invites", badge: invited.count,
                                     chevron: showInvites ? "chevron.up" : "chevron.down", showZero: true)
@@ -383,6 +386,7 @@ struct MemberDetailView: View {
                             message = model.edit { try $0.setHourlyRate(Int(v) == 0 ? nil : Money(dollars: Int(v)), forMember: m.id) }
                         }), range: 0...500, step: 1, format: { $0 == 0 ? "not set" : Money(dollars: Int($0)).formatted })
                     }
+                    MemberPINCard(member: m)   // TimeClockPINViews.swift: never shown to employees
                 }
                 CardGroup(title: "What they can see and do",
                           footer: (canEdit && !canCustomize) ? "Choosing permissions one by one is part of the Max plan. Roles above work on every plan." : nil) {
@@ -533,7 +537,13 @@ struct RevenueView: View {
                             MoreRow(icon: "doc.text.fill", tint: Theme.accent(model.data.profile.accentColor), title: "Invoices", subtitle: drafts > 0 ? "\(drafts) draft\(drafts == 1 ? "" : "s") to look at" : "\(model.data.invoices.count) invoice\(model.data.invoices.count == 1 ? "" : "s")", badge: drafts)
                         }
                         Divider().padding(.leading, 70)
-                        NavigationLink { ReportsView().environment(\.embeddedInStack, true).circleBack() } label: {
+                        if model.data.isOwnerSession {
+                            NavigationLink { ReportsView().environment(\.embeddedInStack, true).circleBack() } label: {
+                                MoreRow(icon: "chart.bar.xaxis", tint: .indigo, title: "Reports", subtitle: "Clients, storms, jobs, tips, tax and profit", badge: 0)
+                            }
+                            Divider().padding(.leading, 70)
+                        }
+                        NavigationLink { JobCostsView().environment(\.embeddedInStack, true).circleBack() } label: {
                             MoreRow(icon: "chart.bar.fill", tint: .green, title: "Job costs", subtitle: "Which sites make money", badge: 0)
                         }
                         if model.data.isOwnerSession {

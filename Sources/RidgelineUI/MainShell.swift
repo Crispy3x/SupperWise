@@ -3,7 +3,7 @@ import SwiftUI
 import RidgelineCore
 
 enum ShellTab: String, CaseIterable, Identifiable {
-    case home, calendar, jobs, clients, requests
+    case home, calendar, jobs, clients, tools
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -11,7 +11,7 @@ enum ShellTab: String, CaseIterable, Identifiable {
         case .calendar: return "Calendar"
         case .jobs: return "Jobs"
         case .clients: return "Clients"
-        case .requests: return "Requests"
+        case .tools: return "Tools"
         }
     }
     var icon: String {
@@ -20,7 +20,7 @@ enum ShellTab: String, CaseIterable, Identifiable {
         case .calendar: return "calendar"
         case .jobs: return "briefcase"
         case .clients: return "person.2"
-        case .requests: return "tray"
+        case .tools: return "square.grid.2x2"
         }
     }
     var selectedIcon: String {
@@ -29,19 +29,19 @@ enum ShellTab: String, CaseIterable, Identifiable {
         case .calendar: return "calendar"
         case .jobs: return "briefcase.fill"
         case .clients: return "person.2.fill"
-        case .requests: return "tray.fill"
+        case .tools: return "square.grid.2x2.fill"
         }
     }
 }
 
 /// Screens opened from the menu. They show on their own with a Home button to come back.
 enum ShellScreen: String, Identifiable {
-    case quotes, team, revenue, storm, visits, timeClock, proof, settings, profile, subscription, fieldWork, business, profit
+    case quotes, team, revenue, storm, visits, timeClock, proof, settings, profile, subscription, fieldWork, business, profit, weather
     var id: String { rawValue }
     /// Pages keep the Menu bar and the tab bar. The others open on their own with a round back button.
     var isPage: Bool {
         switch self {
-        case .quotes, .team, .revenue, .storm, .visits, .timeClock, .proof, .fieldWork, .business, .profit: return true
+        case .quotes, .team, .revenue, .storm, .visits, .timeClock, .proof, .fieldWork, .business, .profit, .weather: return true
         case .settings, .profile, .subscription: return false
         }
     }
@@ -60,6 +60,7 @@ enum ShellScreen: String, Identifiable {
         case .fieldWork: return "Field work"
         case .business: return "Business"
         case .profit: return "Profit"
+        case .weather: return "Weather"
         }
     }
     var icon: String {
@@ -77,6 +78,7 @@ enum ShellScreen: String, Identifiable {
         case .fieldWork: return "snowflake"
         case .business: return "briefcase"
         case .profit: return "chart.pie"
+        case .weather: return "cloud.sun"
         }
     }
 }
@@ -103,10 +105,13 @@ struct MainShell: View {
     @State private var menuOpen = false
     @State private var showNotifications = false
     @State private var showSmartRoute = false
+    @State private var showSavedRoutes = false   // SavedRoutesViews.swift, from the What's New card
+    @State private var driveShot: DriveRequest?   // screenshots only: Drive mode (DriveModeView.swift)
     @State private var showAssistant = false
     @State private var showTutorial = false
     @State private var tutorialChecked = false
     @State private var tutorialRequired = false
+    @State private var pendingTool: ToolID?   // a tool the Tools tab opens next (a tapped request notification)
 
     private var role: SessionRole { model.data.isOwnerSession ? .owner : .employee }
 
@@ -115,12 +120,12 @@ struct MainShell: View {
             switch t {
             case .home, .calendar, .jobs: return true
             case .clients: return model.data.can(.viewClients)
-            case .requests: return model.data.can(.viewRequests)
+            case .tools: return true   // ToolsView.swift: everything else, Requests included
             }
         }
     }
 
-    /// A short menu: the tab bar already has Home, Calendar, Jobs, Clients and Requests, so the menu only groups the rest.
+    /// A short menu: the tab bar already has Home, Calendar, Jobs, Clients and Tools, so the menu only groups the rest.
     private var menuEntries: [MenuEntry] {
         var out: [MenuEntry] = []
         let d = model.data
@@ -130,11 +135,12 @@ struct MainShell: View {
         if d.can(.viewQuotes) || d.can(.viewRevenue) || d.can(.viewTeam) {
             out.append(MenuEntry(target: .screen(.business), title: "Business", icon: "briefcase"))
         }
+        out.append(MenuEntry(target: .screen(.weather), title: "Weather", icon: "cloud.sun"))   // everyone: crews check it too
         if d.can(.manageSettings) || d.isOwnerSession { out.append(MenuEntry(target: .screen(.settings), title: "Settings", icon: "gearshape")) }
         return out
     }
 
-    private var notificationCount: Int { Notifications.items(for: model.data, now: Date()).count }
+    private var notificationCount: Int { Notifications.badgeCount(for: model.data, now: Date()) }
 
     var body: some View {
         ZStack {
@@ -145,7 +151,7 @@ struct MainShell: View {
                     SecondaryScreen(screen: screen) { self.screen = nil }
                 } else {
                     topBar
-                    if let screen { PageScreen(screen: screen) } else { content }
+                    if let screen { PageScreen(screen: screen) { self.screen = $0 } } else { content }
                 }
             }
             VStack {
@@ -172,18 +178,26 @@ struct MainShell: View {
         .animation(.easeInOut(duration: 0.22), value: menuOpen)
         .animation(.easeInOut(duration: 0.2), value: showTutorial)
         .sheet(isPresented: $showNotifications) {
-            NotificationsSheet { kind in
+            NotificationsSheet { item in
                 showNotifications = false
-                openFromNotification(kind)
+                openFromNotification(item)
             }
         }
         .routePlannerCover(isPresented: $showSmartRoute)   // RoutePlannerView.swift
+        .driveModeCover(item: $driveShot)
         .sheet(isPresented: $showAssistant) { AssistantView() }
+        .sheet(isPresented: $showSavedRoutes) { SavedRoutesSheet() }
+        .activityRouting(openWeather: openWeather)          // ActivityNotifier.swift: a tapped client or weather notification
+        .whatsNewSheet(blocked: !tutorialChecked || showTutorial, open: openWhatsNew)   // WhatsNewView.swift: once after an update
+        .feedbackPrompts(screen: screen?.title ?? tab.title,       // FeedbackViews.swift: the feedback card and the trouble banner
+                         covered: menuOpen || showTutorial || showNotifications || showAssistant || showSmartRoute || driveShot != nil)
         .onAppear {
             guard !tutorialChecked else { return }
             tutorialChecked = true
             if !model.hasSeenTutorial(role) { tutorialRequired = true; showTutorial = true }
             applyScreenshotMode()
+            // A route left running when the app closed opens again (DriveModeView.swift).
+            if ScreenshotMode.shot == nil, let run = RouteRunStore.resumable { driveShot = DriveRequest(day: run.date, savedRouteID: run.savedRouteID) }
         }
     }
 
@@ -192,11 +206,13 @@ struct MainShell: View {
         guard let shot = ScreenshotMode.shot else { return }
         switch shot {
         case "menu": menuOpen = true
-        case "assistant": showAssistant = true
-        case "route", "routeMap", "routeList": showSmartRoute = true
+        case "assistant", "aiRoute": showAssistant = true
+        case "route", "routeMap", "routeList", "savedRoutes": showSmartRoute = true
+        case "drive", "driveSummary": driveShot = DriveRequest(day: Date())
         case "notifications": showNotifications = true
+        case "notificationSettings": screen = .settings      // NotificationSettingsView.swift opens the screen from there
         default:
-            if let t = ShellTab(rawValue: shot) { tab = t } else if let s = ShellScreen(rawValue: shot) { screen = s }
+            if shot == "requests" { tab = .tools } else if let t = ShellTab(rawValue: shot) { tab = t } else if let s = ShellScreen(rawValue: shot) { screen = s }
         }
     }
 
@@ -220,7 +236,7 @@ struct MainShell: View {
         case .calendar: CalendarTabView()
         case .jobs: JobsTabView()
         case .clients: ClientsTabView()
-        case .requests: RequestsView().padding(.bottom, 0)
+        case .tools: ToolsView(openScreen: { screen = $0 }, openRoute: { showSmartRoute = true }, openAssistant: { showAssistant = true }, pendingTool: $pendingTool)
         }
     }
 
@@ -240,13 +256,32 @@ struct MainShell: View {
         model.markTutorialSeen(role)
     }
 
-    private func openFromNotification(_ kind: AppNotification.Kind) {
-        switch kind {
-        case .request: screen = nil; if tabs.contains(.requests) { tab = .requests }
+    /// A What's New card's link (RidgelineCore/ReleaseNotes.swift).
+    private func openWhatsNew(_ destination: ReleaseNote.Destination) {
+        switch destination {
+        case .weather: openWeather()
+        case .routePlanner: screen = nil; showSmartRoute = true
+        case .notificationSettings: screen = .settings
+        case .timeClock: screen = .timeClock
+        case .assistant: showAssistant = true
+        case .savedRoutes: screen = nil; showSavedRoutes = true
+        }
+    }
+
+    /// The Weather screen when there is one, otherwise the storm planner.
+    private func openWeather() {
+        screen = ShellScreen(rawValue: "weather") ?? .storm
+    }
+
+    private func openFromNotification(_ item: AppNotification) {
+        switch item.kind {
+        case .request: screen = nil; if model.data.can(.viewRequests) { tab = .tools; pendingTool = .requests }
         case .invoice: if model.data.can(.viewRevenue) { screen = .revenue }
         case .job: screen = nil; tab = .home
         case .trial: if model.data.can(.viewRevenue) { screen = .revenue }
         case .team: if model.data.can(.viewTeam) { screen = .team }
+        case .client: if let id = item.customerID { ActivityCenter.shared.pendingOpen = .client(id) }
+        case .weather: openWeather()
         }
     }
 }
@@ -303,11 +338,13 @@ struct FloatingTabBar: View {
 
     var body: some View {
         let tint = Theme.accent(model.data.profile.accentColor)
+        let waiting = model.data.pendingRequestCount
         HStack(spacing: 4) {
             ForEach(tabs) { t in
                 Button { onSelect(t) } label: {
                     VStack(spacing: 3) {
                         Image(systemName: selection == t ? t.selectedIcon : t.icon).font(.system(size: 19, weight: .medium)).frame(height: 22)
+                            .overlay(alignment: .topTrailing) { if t == .tools, waiting > 0 { TabBadge(count: waiting) } }   // requests waiting
                         Text(t.title).font(.system(size: 10, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
                     }
                     .foregroundStyle(selection == t ? tint : Color.secondary)
@@ -316,7 +353,7 @@ struct FloatingTabBar: View {
                     .background(selection == t ? tint.opacity(0.18) : Color.clear, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(t.title)
+                .accessibilityLabel(t == .tools && waiting > 0 ? "\(t.title), \(waiting) request\(waiting == 1 ? "" : "s") waiting" : t.title)
                 .accessibilityAddTraits(selection == t ? .isSelected : [])
             }
         }
@@ -324,6 +361,18 @@ struct FloatingTabBar: View {
         .background(.ultraThinMaterial, in: Capsule())
         .background(Look.card.opacity(0.85), in: Capsule())
         .overlay(Capsule().stroke(Look.stroke, lineWidth: 1))
+    }
+}
+
+/// The small red count on a tab icon.
+private struct TabBadge: View {
+    let count: Int
+    var body: some View {
+        Text(count > 99 ? "99+" : "\(count)").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+            .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 17)
+            .background(Color.red, in: Capsule())
+            .offset(x: 10, y: -6)
+            .accessibilityHidden(true)
     }
 }
 
@@ -462,6 +511,8 @@ private struct SecondaryScreen: View {
 /// A page from the menu. It keeps the Menu bar and the tab bar, and starts with the same big title the tabs have.
 private struct PageScreen: View {
     let screen: ShellScreen
+    /// Opens another screen from this one (the Weather screen's "Set it in Settings").
+    var open: (ShellScreen) -> Void = { _ in }
 
     var body: some View {
         NavigationStack {
@@ -517,6 +568,7 @@ private struct PageScreen: View {
         case .visits: TodayView()
         case .timeClock: TimeClockView()
         case .proof: ProofView()
+        case .weather: WeatherView(openSettings: { open(.settings) })   // WeatherView.swift
         default: EmptyView()
         }
     }
@@ -583,7 +635,7 @@ private struct MenuHub: View {
 struct NotificationsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let onSelect: (AppNotification.Kind) -> Void
+    let onSelect: (AppNotification) -> Void
 
     var body: some View {
         let items = Notifications.items(for: model.data, now: Date())
@@ -596,15 +648,15 @@ struct NotificationsSheet: View {
             .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 6)
             AppPage(clearTabBar: false) {
                 if items.isEmpty {
-                    EmptyCard(icon: "checkmark.circle", title: "You are all caught up.", message: "New requests, invoices and jobs that need you show up here.")
+                    EmptyCard(icon: "checkmark.circle", title: "You are all caught up.", message: "New requests, invoices, jobs, client notes and tips, and weather alerts show up here.")
                 }
                 ForEach(items) { item in
-                    Button { onSelect(item.kind) } label: {
+                    Button { onSelect(item) } label: {
                         Card(padding: 12) {
                             HStack(spacing: 14) {
                                 IconTile(icon: icon(item.kind), tint: tint(item.kind), size: 44)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+                                    Text(item.title).font(.title3.weight(.semibold)).foregroundStyle(.primary).multilineTextAlignment(.leading)
                                     Text(item.detail).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                                 }
                                 Spacer(minLength: 0)
@@ -617,6 +669,12 @@ struct NotificationsSheet: View {
             }
         }
         .background(Look.sheet.ignoresSafeArea())
+        .onAppear {
+            // Client activity and weather seen here no longer count on the badge.
+            guard ScreenshotMode.shot == nil else { return }
+            model.data.activity.seenAt = Date()
+            model.save()
+        }
     }
 
     private func icon(_ k: AppNotification.Kind) -> String {
@@ -626,6 +684,8 @@ struct NotificationsSheet: View {
         case .job: return "briefcase.fill"
         case .trial: return "gift.fill"
         case .team: return "person.2.fill"
+        case .client: return "hand.wave.fill"
+        case .weather: return "cloud.snow.fill"
         }
     }
     private func tint(_ k: AppNotification.Kind) -> Color {
@@ -635,6 +695,8 @@ struct NotificationsSheet: View {
         case .job: return .blue
         case .trial: return .purple
         case .team: return .teal
+        case .client: return .pink
+        case .weather: return .cyan
         }
     }
 }

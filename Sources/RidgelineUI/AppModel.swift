@@ -28,8 +28,8 @@ public final class AppModel {
     /// again for a few minutes after a failure.
     @ObservationIgnored var hostedRegistration: Task<Void, Never>?
     @ObservationIgnored var hostedRegistrationFailedAt: Date?
-    /// True when the owner pasted their own Anthropic key, so the assistant works without a server.
-    public var ownAssistantKeySet = false
+    /// Screenshots only (ScreenshotMode.swift): shows the assistant as ready on a device with no assistant server.
+    public var screenshotAssistantReady = false
     /// A short message about something that just happened (for example an invoice was created). The user can dismiss it.
     public var notice: String?
     /// True while the owner is looking at the app as an employee would see it.
@@ -78,6 +78,16 @@ public final class AppModel {
     public var weatherStatus: String?
     /// NWS asks apps to identify themselves. Put your app name and a contact address here before release.
     public var weatherUserAgent = "RidgelineOps/3.0 (support through the App Store page)"
+    /// The Weather screen (AppModel+Weather.swift): the last full forecast (also kept on the device), whether it is
+    /// loading, why it could not load, and the assistant's wording of the outlook when the assistant is on.
+    public var weatherReport: WeatherReport?
+    public var weatherLoading = false
+    public var weatherError: String?
+    public var aiWeatherOutlook: AIWeatherText?
+    @ObservationIgnored var weatherReportPlace: String?
+    @ObservationIgnored var weatherCacheLoaded = false
+    @ObservationIgnored var aiWeatherBusy = false
+    @ObservationIgnored var aiWeatherFailedKey: String?
     #if canImport(MapKit)
     /// Kept for the life of the app so repeat planning reuses answers for a few minutes, in memory only.
     let appleETA = CachedETASource(base: MapKitETASource())      // internal: AppModel+LiveETA.swift times the next leg with it
@@ -93,7 +103,9 @@ public final class AppModel {
         self.data = recovery?.data ?? AppData()
         self.loadNotice = recovery?.notice
         self.savingBlocked = !(recovery?.safeToSave ?? true)
+        Currency.current = data.currency    // Money.formatted shows the business currency (TaxAndCurrency.swift)
         refreshServerFlag()
+        forgetPastedAssistantKey()          // the paste-your-own-Anthropic-key option is gone; an old saved key is deleted, never used
         if let run = data.activeStormRun { stormName = run.stormName }   // keep logging under the storm in progress after a restart
         // Every site gets its private page link up front, so a link in a message always matches a saved one.
         let before = data.portalLinks.count
@@ -128,7 +140,7 @@ public final class AppModel {
     @discardableResult
     public func edit(_ change: (inout AppData) throws -> Void) -> String? {
         var copy = data
-        do { try change(&copy) } catch { return Self.describe(error) }
+        do { try change(&copy) } catch { FeedbackCenter.shared.record(.validationError(form: "")); return Self.describe(error) }   // on-device only
         data = copy
         save()
         return nil
@@ -161,6 +173,7 @@ public final class AppModel {
         case QuoteError.notAccepted: return "Accept the quote first."
         case InvoiceError.notEditable: return "This invoice can no longer be edited."
         case InvoiceError.exceedsBalance: return "That is more than the balance due."
+        case let e as SavedRouteError: return e.message
         default: return "Something went wrong: \(error.localizedDescription)"
         }
     }
@@ -170,6 +183,8 @@ public final class AppModel {
             saveError = "Changes are not being saved because the existing data file could not be read or set aside."
             return
         }
+        data.stampTaxOnNewInvoices()        // new invoices get the business's tax once (TaxAndCurrency.swift)
+        Currency.current = data.currency
         do {
             try store?.save(data)
             saveError = nil
@@ -301,7 +316,7 @@ public final class AppModel {
         if !invoice.lines.isEmpty {
             data.invoices.append(invoice)
             save()
-            message = "Created draft \(number) for \(invoice.total.formatted)."
+            message = "Created draft \(number) for \((data.invoices.last ?? invoice).total.formatted)."
         }
         if !next.heldBack.isEmpty {
             message += " \(next.heldBack.count) visit(s) were added after their storm was invoiced and are not billed automatically."
@@ -312,7 +327,7 @@ public final class AppModel {
     public func updateInvoice(id: UUID, _ change: (inout Invoice) throws -> Void) -> String? {
         guard let i = data.invoices.firstIndex(where: { $0.id == id }) else { return "Invoice not found." }
         var copy = data.invoices[i]
-        do { try change(&copy) } catch { return Self.describe(error) }
+        do { try change(&copy) } catch { FeedbackCenter.shared.record(.validationError(form: "")); return Self.describe(error) }   // on-device only
         data.invoices[i] = copy
         save()
         return nil
@@ -367,7 +382,6 @@ public final class AppModel {
         KeychainStore.save("", for: Self.routingTokenKey)
         KeychainStore.save("", for: Self.assistantKeyKey)
         KeychainStore.save("", for: Self.portalCompanyKeyKey)
-        ownAssistantKeySet = false
         #endif
         #if canImport(MapKit)
         appleETA.clear()
@@ -384,6 +398,7 @@ public final class AppModel {
         data = data.erasedCopy()
         refreshServerFlag()
         forecast = nil; winterAlerts = []; pendingRestore = nil; lastSafetyCopy = nil; notice = nil
+        clearWeather()                                       // AppModel+Weather.swift: the saved forecast goes too
         save()
     }
 
@@ -396,9 +411,6 @@ public final class AppModel {
         portalIsHosted = connection.isHosted
         if case .ownServer = connection { ownServerConfigured = true } else { ownServerConfigured = false }
         if case .hosted(_, let company) = connection { hostedCompanyID = company.companyID } else { hostedCompanyID = nil }
-        #if canImport(Security)
-        ownAssistantKeySet = !(KeychainStore.load(Self.assistantKeyKey) ?? "").isEmpty
-        #endif
     }
 
     /// The client for the owner's own server, or for the Ridgeline Ops server with this business's key. Nil when there
@@ -430,6 +442,7 @@ public final class AppModel {
             let incoming = try await client.fetchRequests()
             var added = 0
             edit { added = $0.importRequests(incoming) }
+            await syncBlastOptOuts()            // clients who unsubscribed from an email blast (AppModel+ClientBlasts.swift)
             var text = added == 0 ? "No new requests." : "\(added) new request\(added == 1 ? "" : "s")."
             if resent > 0 { text += " Sent \(resent) earlier answer\(resent == 1 ? "" : "s") to client pages." }
             return text
@@ -610,6 +623,7 @@ public final class AppModel {
     // MARK: routing server
 
     public static let routingTokenKey = "routingToken"
+    /// Where older versions kept an Anthropic key the owner pasted. Only read to delete it (`forgetPastedAssistantKey`).
     public static let assistantKeyKey = "anthropicAPIKey"
     public static let assistantDeviceKey = "assistantDeviceID"
 

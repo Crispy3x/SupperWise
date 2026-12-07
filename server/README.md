@@ -43,8 +43,11 @@ Errors: 400 bad input, 401 bad token, 413 too large, 429 rate or daily limit, 50
 Run by the same server. Owner endpoints use the same `API_TOKENS` bearer token.
 - `PUT /v1/portal/snapshot`: the app publishes what each client page shows (address label, status, one sentence).
 - `GET /v1/portal/requests?since=<ISO date>`: new client requests.
+- `GET /v1/portal/events?after=<cursor>`: client activity for the owner's notifications (see Client activity below).
 - `POST /v1/portal/decisions`: accept or decline a request, with a message the client sees.
 - `POST /v1/send/email`: up to 100 messages per call, sent through the email provider.
+- `POST /v1/send/blast`: an email blast to clients (`blast.mjs`), up to 100 per call, one email per client with its own one-click unsubscribe link and `List-Unsubscribe` headers. Counts against the daily email limits; what does not fit comes back as `daily_limit`.
+- `GET /v1/portal/unsubscribes`: the unsubscribe tokens this business's clients used, so the app marks them as stopped. `GET|POST /u/<token>` is the client's unsubscribe page (public).
 - `GET /c/<token>` and `POST /c/<token>/request`: the client's page and request form (public, no login).
 - `GET /privacy`, `GET /support`, `GET /terms`: the public pages for the App Store listing (see below).
 
@@ -98,7 +101,7 @@ Privacy: the server never stores phone numbers, email addresses or customer name
 ```
 cd server && npm test
 ```
-`node --test test/*.test.mjs` runs the test files against stand-ins for Google, the email provider and Claude (no real key, no real calls): routing (`server.test.mjs`), client pages and email (`portal.test.mjs`), the assistant (`ai.test.mjs`) the public pages plus the pre-launch fixes (`pages.test.mjs`) the website widget (`embed.test.mjs`), its email sign-in (`lookup.test.mjs`), the live arrival times from crew phones (`eta.test.mjs`) and one hosted server for many businesses (`companies.test.mjs`). Two of them also read the app's Swift sources when the whole repository is there, to check that the privacy policy and the assistant's house rules are word for word the same in the app and on the server.
+`node --test test/*.test.mjs` runs the test files against stand-ins for Google, the email provider and Claude (no real key, no real calls): routing (`server.test.mjs`), client pages and email (`portal.test.mjs`), the assistant (`ai.test.mjs`) and its per-business allowance with App Store receipts checked against a throwaway certificate chain (`ai-plans.test.mjs`), the public pages plus the pre-launch fixes (`pages.test.mjs`) the website widget (`embed.test.mjs`), its email sign-in (`lookup.test.mjs`), the live arrival times from crew phones (`eta.test.mjs`) and one hosted server for many businesses (`companies.test.mjs`). Two of them also read the app's Swift sources when the whole repository is there, to check that the privacy policy and the assistant's house rules are word for word the same in the app and on the server.
 
 ## Before you rely on it
 - **Not run against real Google yet.** The request and response shapes follow Google's documented Routes API, but they have only been exercised against a stand-in. Test with a real key and a small matrix first.
@@ -120,12 +123,32 @@ The same server also serves each client's private page (`/c/<token>`), sends ema
 - `PUT /v1/portal/eta` takes the same owner token as `/v1/portal/trucks` (a crew phone that can show its truck can send these): `{ "source": "Truck 1", "timeZone": "America/Chicago", "clear": true, "sites": { "<page token>": { "arrival": 1800001500000, "windowStart": ..., "windowEnd": ..., "stopsAhead": 2, "onSite": false } } }`, times in milliseconds since 1970, or `{ "doneAt": ... }` for a finished stop. Only page tokens already in a published snapshot are taken (others are counted in `ignored` and never create a page). Each phone's times are kept under its truck label, `clear` drops what that phone sent before, and when two phones send a time for the same page the page shows done first, then on site, then the soonest arrival. Times from before a snapshot for a different storm or day are ignored. Kept in memory only, like truck positions; no names or addresses.
 - A thank-you message never counts against the request limit, and a mistyped page address (or one with a trailing slash) gets the plain "not available" page.
 - `GET /v1/portal/requests` returns the newest 200 requests, oldest first, each with its `status`; with `?since=` it returns the first 200 after that moment.
+- **Client activity.** When a client taps Tip the crew or Send a coffee (opening `/c/<token>/pay`), taps Leave a review (`/c/<token>/review`, which then redirects to the business's review link), leaves a note for the driver or sends a request, the server records `{ seq, id, token, kind: note|tip|coffee|review|request, at, text?, request? }` for the business that owns the page. `text` is the note (at most 140 characters, never the first name); `request` is service, urgent or skip. Tip, coffee and review are links out, so the server only knows the button was tapped. No names are stored: the app maps the page token to its own client and writes "Pat Miller · 14 Elm Ave tapped Tip the driver on your tracker" on the phone. Per page at most `PORTAL_EVENTS_PER_HOUR` (default 10) an hour, and the same button again within `PORTAL_EVENT_REPEAT_MIN` (default 10) minutes is one event. Kept as long as requests (`PORTAL_REQUEST_TTL_DAYS`, 30 days), at most 500 per business, and deleted with their page or business.
+- `GET /v1/portal/events?after=<cursor>` returns this caller's events after the cursor, oldest first, at most 200, with `cursor` (send it next time) and `more`. The cursor is the acknowledgement, kept per device, so nothing is deleted on read. Without `after`: the newest 100. Only the owning business's key (or an owner token) may read them; crew keys get 403.
+- **How the phone hears about it.** There is no push yet: the app fetches events and checks the forecast when it opens, every few minutes while open, and in the background with iOS background app refresh (when iOS allows it, about every 30 minutes at best), then shows each new item as a notification made on the phone. To replace polling with push later: the server needs an Apple Push Notification service key (a .p8 auth key, its key id and team id, kept as secrets) and a table of device tokens per business that the app registers, and `recordEvent` would then send an APNs request for the business's devices; the app needs the Push Notifications capability and `registerForRemoteNotifications`. The events route stays as the catch-up for anything a push missed.
 - Map tiles come from OpenStreetMap (the customer's browser asks them directly). The map script itself is served from this server.
 - `PORTAL_DATA_FILE` keeps requests and pages across restarts. Without it everything is lost on a restart.
 
 ### Email
 - `RESEND_API_KEY` and `FROM_EMAIL` switch email on. An invoice is sent as a PDF attachment (one PDF per message, at most about 1 MB).
 - `PORTAL_MAX_EMAIL_BODY_BYTES` (default 3000000) is the largest email request. Public pages keep the smaller `PORTAL_MAX_BODY_BYTES`.
+- Blasts: set `PUBLIC_URL` (for example `https://ridgelineops.app`) so unsubscribe links point at the public address; without it the request's host is used. Each business may send `PORTAL_COMPANY_EMAIL_DAILY_CAP` emails a day (default 200, invoices and blasts together) within the server's `EMAIL_DAILY_CAP`. Addresses are never stored; only the random token from each unsubscribe link is kept, for up to 400 days unused.
+- Text message blasts are not offered: a hosted SMS provider (for example Twilio) would need carrier 10DLC registration and per-message fees.
+
+### In-app feedback (`feedback.mjs`)
+`POST /v1/feedback` takes "Suggest a feature" and "Report a problem" from the app and emails it to `SUPPORT_EMAIL` through the same Resend account (`RESEND_API_KEY`, `FROM_EMAIL`). Nothing is stored: the message is passed on and forgotten, and the log says only `feedback: sent kind=idea screenshot=0`. Daily counts for the limits are kept in memory.
+- **Who may call:** the app tokens already built into the app (`PORTAL_APP_TOKENS`, `AI_APP_TOKENS`), an owner token (`API_TOKENS`), or a business's own key. Anything else gets 401.
+- **Body:** `{ deviceId, kind: "idea" | "problem" | "confusing", message (up to 4000 characters), contactEmail?, context: { appVersion, osVersion, deviceModel, plan, screen, source }, screenshot?: { content: base64 JPEG or PNG, up to 1.5 MB } }`. The device id is a random number the app made, used only for the per-device limit and never emailed. `contactEmail` is sent only when the person ticked "OK to contact me"; it becomes the email's reply-to.
+- **Answers:** 202 sent; 400 bad input; 413 too large; 429 a limit is reached; 502 the email provider failed; 503 when `SUPPORT_EMAIL`, `RESEND_API_KEY` or `FROM_EMAIL` is missing (the error names which). The app keeps the message on the phone and tries again later after 429, 5xx or no connection.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `SUPPORT_EMAIL` | none | Where feedback is emailed (also shown on `/support`). Required for feedback. |
+| `RESEND_API_KEY`, `FROM_EMAIL` | none | The same email settings as invoices. Required for feedback. |
+| `FEEDBACK_PER_DEVICE_DAY` | 10 | Messages a day from one phone, and from one business key. |
+| `FEEDBACK_PER_IP_DAY` | 30 | Messages a day from one connection (set `TRUST_PROXY=1` behind a proxy). |
+| `FEEDBACK_DAILY_CAP` | 300 | Messages a day for the whole server. |
+| `FEEDBACK_MAX_BODY_BYTES` | 3000000 | The largest request (a screenshot included). |
 
 ### Public pages for the App Store listing
 Three pages need no token and hold no client data. They use the same dark card style as the client page, and search engines may index them (client pages stay `noindex`).
@@ -141,6 +164,32 @@ The policy text lives in `legal.mjs` (`PRIVACY`) and in the app (`Sources/Ridgel
 ### The assistant
 Set `ANTHROPIC_API_KEY` to switch it on. Without it the app uses the assistant built into the app if there is one, and otherwise shows that the assistant is not set up.
 
+**What it may cost: an allowance per business.** The server's Anthropic key pays for everyone's assistant, so each business may use
+at most `AI_BUDGET_PERCENT` (15%) of what its plan costs per month, shared by all of its phones (the owner's devices and every crew
+phone), starting again on the 1st of each month (UTC):
+
+| Plan | Monthly price | Allowance | Yearly price | Allowance (a twelfth of the price) |
+|---|---|---|---|---|
+| Solo | $29.99 | $4.50 | $299.99 | $3.75 |
+| Pro | $64.99 | $9.75 | $649.99 | $8.12 |
+| Max | $149.99 | $22.50 | $1,499.99 | $18.75 |
+| No plan (free trial) | | `AI_TRIAL_BUDGET_USD` ($1) | | |
+
+- *Which business:* with the built-in token (`AI_APP_TOKENS`) the app also sends `X-Ridgeline-Business`: the business key (owner
+  devices) or the crew key (employees' phones) it already has for the client tracker. The server looks it up in the tracker's key
+  hashes (`portal.companyForKey`, wired in `app.mjs`) and keeps spend under the business id, never the key. A phone with no tracker
+  key yet (or a revoked crew key) falls back to its own `AI_APP_DEVICE_BUDGET_USD`, by the device id. The daily request cap stays per phone.
+- *Which plan:* the owner's phone sends `X-Ridgeline-Plan`: the StoreKit 2 signed transaction of its current plan
+  (`jwsRepresentation`). The server checks it the way Apple describes: the `x5c` chain leaf -> intermediate verifies up to the
+  Apple Root CA - G3 built into `ai.mjs` (with Apple's marker extensions, every certificate in date), the leaf's key signs the JWS
+  (ES256), and the transaction is for `com.supperwise.app`, for one of its plans (`com.supperwise.app.<solo|pro|max>.<monthly|annual>`),
+  not expired and not revoked. Each receipt is checked at most once an hour. The plan is kept for the business (in `AI_USAGE_FILE`)
+  until the transaction expires, and at most 31 days after the last check, so crew phones, which have no purchase of their own, get
+  it too. One subscription pays for one business: the same purchase sent for another business moves the plan there.
+- When the allowance is used up the app shows "Your plan's AI allowance for this month is used up. It resets on <date>."
+  `GET /v1/ai/status` answers `usedPercent`, and for a business also `plan` (`solo`, `pro`, `max` or `trial`) and `resetsOn`.
+- `AI_APP_MONTHLY_CAP_USD` stays a ceiling for everything together, whatever the plans add up to.
+
 How a chat stays working (read this before changing `ai.mjs` or the app's `AssistantRunner`):
 - Claude ties its thinking to the conversation so far. If the system prompt, the tool list or any earlier message is different from when it last answered, it answers 400. So the house rules and tool list are the same for a whole chat, the current time travels in front of each question (never in the system prompt), and neither the app nor this server edits earlier messages. If Claude still refuses a chat for that reason, the app sends it once more without the old thinking blocks; for any other refusal it starts a fresh chat by itself.
 - One answer has room for thinking, the words and a tool call (`AI_MAX_TOKENS`, default 16000). 4096 was too little: answers were cut off and dropped.
@@ -154,15 +203,17 @@ How a chat stays working (read this before changing `ai.mjs` or the app's `Assis
 | `AI_MAX_TOKENS` | 16000 | Room for one answer (thinking, words and a tool call together), at most 20000. Leave it unset. Below about 8000, answers get cut off; the server warns at start. |
 | `AI_MAX_MESSAGES` | 120 | Most messages in one chat. The app starts a fresh chat by itself well before this. |
 | `AI_MAX_BODY_BYTES` | 400000 | Largest request. A chat that reaches it gets "too long" and the app starts a fresh one. |
-| `AI_PLANS` | none | JSON that says what each customer pays, for the spending limit: `{"<owner token>": {"plan": "pro", "crews": 2, "billing": "monthly"}}`. The app cannot change it. |
-| `AI_BUDGET_PERCENT` | 10 | The most a customer's assistant use may cost, as a percent of what they pay after Apple's cut. |
+| `AI_BUDGET_PERCENT` | 15 | The most a business's assistant use may cost per month, as a percent of what its App Store plan costs per month (a yearly plan counts as a twelfth of its price). For `AI_PLANS` tokens it is a percent of what is left after Apple's cut. |
+| `AI_PLAN_PRICES` | built in | JSON to override the plan prices the allowance is worked out from, if App Store prices change: `{"pro": {"monthly": 64.99, "annual": 649.99}}`. Built in: Solo 29.99 / 299.99, Pro 64.99 / 649.99, Max 149.99 / 1499.99 (the app's `Pricing.swift`). |
+| `AI_REQUIRE_PRODUCTION` | off | `1` accepts only real App Store purchases. Off, Sandbox purchases (TestFlight) count too. |
+| `AI_PLANS` | none | For self-hosters: JSON that says what each owner token's customer pays: `{"<owner token>": {"plan": "pro", "crews": 2, "billing": "monthly"}}`. The app cannot change it. |
 | `APPLE_FEE_PERCENT` | 30 | Apple's cut. Use 15 if you are in the App Store Small Business Program. |
 | `AI_APP_TOKENS` | (empty) | Tokens built into the app (GitHub secret `RIDGELINE_AI_APP_TOKEN`) so the assistant works with no setup. They reach only the assistant, never client pages or email. The app must send a device id. |
-| `AI_APP_DEVICE_BUDGET_USD` | 1 | Monthly allowance per phone using a built-in token, in dollars. |
-| `AI_APP_MONTHLY_CAP_USD` | 25 | Hard monthly ceiling for all built-in-token use together, in dollars. 0 means none. |
-| `AI_TRIAL_BUDGET_USD` | 0.50 | Monthly allowance for a token with no paid plan listed (free trials). Set 0 to switch the assistant off for them. |
-| `AI_USAGE_FILE` | none | Keeps each customer's spend across restarts. Set it, or a restart resets the limit. |
-| `AI_DAILY_MESSAGE_CAP` | 400 | Requests per customer per day. One question is one request per tool step, up to 8. |
+| `AI_APP_DEVICE_BUDGET_USD` | 1 | Monthly allowance per phone using a built-in token that sends no business key (the client tracker is not set up on it), in dollars. |
+| `AI_APP_MONTHLY_CAP_USD` | 25 | Hard monthly ceiling for all built-in-token use together (every business and phone), in dollars. 0 means none. |
+| `AI_TRIAL_BUDGET_USD` | 1 | Monthly allowance for a business with no proven plan (free trial, or a receipt that did not check out), and for an owner token with no plan in `AI_PLANS`. Set 0 to switch the assistant off for them. |
+| `AI_USAGE_FILE` | none | Keeps each business's spend, and the plan its receipt proved, across restarts. Set it, or a restart resets the limit. |
+| `AI_DAILY_MESSAGE_CAP` | 400 | Requests per phone (or owner token) per day. One question is one request per tool step, up to 8. |
 | `AI_RATE_LIMIT_PER_MIN` | 60 | Requests per minute per connection (one question is up to 8, plus a status check). |
 | `AI_PRICE_IN_PER_MTOK`, `AI_PRICE_OUT_PER_MTOK` | built in | Override Claude's prices (dollars per million tokens) if they change. The built-in table is from 2026-11-03. |
 
