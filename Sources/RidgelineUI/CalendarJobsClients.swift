@@ -221,8 +221,9 @@ struct JobsTabView: View {
                 .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 20)
             }
             if model.data.can(.editJobs) {
-                PrimaryBar(title: "Create Job") { showEditor = true }
-                    .padding(.horizontal, 16).padding(.bottom, Look.tabBarClearance)
+                PinnedBottomBar(clearTabBar: true) {
+                    PrimaryBar(title: "Create Job") { showEditor = true }
+                }
             } else {
                 Color.clear.frame(height: Look.tabBarClearance)
             }
@@ -311,7 +312,7 @@ struct AddLeadSheet: View {
                 .opacity(canSave ? 1 : 0.5)
             }
         }
-        .background(Look.sheet.ignoresSafeArea())
+        .background(PageBackdrop())
     }
 }
 #endif

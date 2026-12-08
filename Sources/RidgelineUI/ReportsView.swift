@@ -74,7 +74,7 @@ struct ReportsView: View {
         }
         .defaultScrollAnchor(ScreenshotMode.anchor)
         .clipped()                                   // cards stop at the sticky period bar instead of showing under the status bar
-        .background(Look.page.ignoresSafeArea())
+        .background(PageBackdrop())
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: period)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: showSample)
         .onChange(of: showSample) { _, on in
@@ -84,12 +84,8 @@ struct ReportsView: View {
     }
 
     private func titleRow(_ s: ReportsSnapshot, title: String) -> some View {
-        HStack(spacing: 14) {
-            IconTile(icon: "chart.bar.xaxis", size: 54)
-            Text("Reports").font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.6)
-            Spacer()
-            shareMenu(s, title: title)
-        }
+        HeroHeader(title: "Reports", chip: title)
+            .overlay(alignment: .topTrailing) { shareMenu(s, title: title) }
     }
 
     // MARK: period
