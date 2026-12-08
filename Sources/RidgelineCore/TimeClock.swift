@@ -14,9 +14,13 @@ public struct TimeAdjustment: Equatable, Codable, Sendable {
     public var newEnd: Date?
     public var oldSiteID: UUID?
     public var newSiteID: UUID?
+    /// Phase 7: true when the shift's week was already approved (TimesheetApproval.swift). The approved copy stays as it
+    /// was; this change is a correction on top of it. Nil (left out) on every other change.
+    public var afterApproval: Bool?
 
     public init(by: String, reason: String, at: Date, oldStart: Date, oldEnd: Date?, kind: TimeAdjustmentKind? = nil,
-                newStart: Date? = nil, newEnd: Date? = nil, oldSiteID: UUID? = nil, newSiteID: UUID? = nil) {
+                newStart: Date? = nil, newEnd: Date? = nil, oldSiteID: UUID? = nil, newSiteID: UUID? = nil, afterApproval: Bool? = nil) {
+        self.afterApproval = afterApproval
         self.by = by
         self.reason = reason
         self.at = at
@@ -48,15 +52,27 @@ public struct TimeEntry: Identifiable, Equatable, Codable, Sendable {
     /// Set for per-job timers.
     public var siteID: UUID?
     public var adjustments: [TimeAdjustment]
+    // Crewmate clock-in (CrewClock.swift). Optional and left out of the saved JSON when nil, so older entries keep
+    // their sync fingerprint.
+    /// The team member this shift belongs to, when known. Lets their own phone read the row (0005_crew_clock.sql).
+    public var memberID: UUID?
+    /// Set when a crew lead clocked this person in as a ride-along: the lead's name.
+    public var crewLead: String?
+    /// The crew lead's team member id (nil for the owner).
+    public var crewLeadID: UUID?
 
     public init(id: UUID = UUID(), memberName: String, start: Date, end: Date? = nil,
-                siteID: UUID? = nil, adjustments: [TimeAdjustment] = []) {
+                siteID: UUID? = nil, adjustments: [TimeAdjustment] = [], memberID: UUID? = nil, crewLead: String? = nil,
+                crewLeadID: UUID? = nil) {
         self.id = id
         self.memberName = memberName
         self.start = start
         self.end = end
         self.siteID = siteID
         self.adjustments = adjustments
+        self.memberID = memberID
+        self.crewLead = crewLead
+        self.crewLeadID = crewLeadID
     }
 
     public func hours(now: Date) -> Double {

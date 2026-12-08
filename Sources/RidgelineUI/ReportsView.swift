@@ -59,6 +59,7 @@ struct ReportsView: View {
                     operationsCard(s)
                     expensesCard(s)
                     if model.data.isOwnerSession && !usingSample { transactionsLink }   // TransactionsView.swift
+                    if !usingSample { opsReportLinks }                                   // OpsReportsViews.swift
                     clientsCard(s)
                     revenueByClientCard(s)
                     revenueByServiceCard(s)
@@ -268,6 +269,28 @@ struct ReportsView: View {
         .buttonStyle(.plain)
     }
 
+    /// Storm by storm and property by property, with CSV and PDF.
+    private var opsReportLinks: some View {
+        Card(padding: 12) {
+            VStack(spacing: 12) {
+                NavigationLink {
+                    PlanGatedPage(feature: .opsReports, title: "Storm reports", icon: "cloud.snow.fill") { OpsStormReportsView() }
+                        .environment(\.embeddedInStack, true).circleBack().pageBackground()
+                } label: {
+                    CardLinkRow(icon: "cloud.snow.fill", tint: .blue, title: "Storm reports", detail: "Visits, hours, salt, revenue, sub cost and margin per storm")
+                }
+                RowDivider()
+                NavigationLink {
+                    PlanGatedPage(feature: .opsReports, title: "Property reports", icon: "house.fill") { OpsPropertyReportsList() }
+                        .environment(\.embeddedInStack, true).circleBack().pageBackground()
+                } label: {
+                    CardLinkRow(icon: "house.fill", tint: .indigo, title: "Property reports", detail: "Season history, salt, billed and collected")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
     private func paidCard(_ s: ReportsSnapshot) -> some View {
         Card {
             VStack(alignment: .leading, spacing: 12) {
@@ -419,6 +442,8 @@ struct ReportsView: View {
                         }
                 }
                 .chartXAxis(.hidden)
+                // Service names in readable type, without the grid lines and ticks the default axis draws.
+                .chartYAxis { AxisMarks { _ in AxisValueLabel().font(.subheadline).foregroundStyle(Color.primary) } }
                 .chartXScale(domain: 0...max(Self.dollars(s.revenueByService.map(\.amount).max() ?? .zero) * 1.3, 1))
                 .frame(height: CGFloat(s.revenueByService.count) * 42 + 8)
                 .accessibilityElement(children: .ignore)

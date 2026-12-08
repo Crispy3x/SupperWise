@@ -467,9 +467,13 @@ struct InvoicesView: View {
     }
 
     @ViewBuilder private func contractCard(_ contract: SnowContract, site: Site) -> some View {
-        let visits = model.data.visitLog.records(forSite: site.id).map { $0.asBillingVisit() }
-        let result = SnowBilling.bill(terms: contract.terms, visits: visits)
+        let visits = model.data.billingVisits(forSite: site.id)
+        // The whole season under the contract: an agreement's rules (AgreementBilling.swift), or the older single terms as before.
+        let result = contract.bill(visits: visits, includeSeasonalBase: true,
+                                   context: AgreementBillingContext(servicePrices: model.data.servicePriceMap(forSite: site.id)), siteTrigger: site.triggerInches)
         CardGroup(title: "\(model.customerName(for: site)), \(site.address)") {
+            if contract.agreement != nil { Text(contract.summary).font(.footnote).foregroundStyle(.secondary) }
+            AgreementContractStatus(contract: contract)        // AgreementViews.swift: installments and the seasonal cap
             if result.lines.isEmpty { Text("No storms logged yet.").foregroundStyle(.secondary) }
             ForEach(Array(result.lines.enumerated()), id: \.offset) { _, line in
                 HStack(alignment: .top) {

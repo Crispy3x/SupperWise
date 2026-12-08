@@ -15,6 +15,8 @@ What is here:
 | `migrations/0001_team_sync.sql` | Creates the database tables, the security rules and the photo storage. You paste it into Supabase once. |
 | `migrations/0002_portal_keys.sql` | Lets the owner's phone hand the client tracker keys to the rest of the team (see "How it works"). Paste it after 0001. |
 | `migrations/0003_saved_routes.sql` | Shares saved routes ("Crew 1") with the team, so the crew a route is assigned to gets it on their phone. Paste it after 0001. |
+| `migrations/0004_pro_foundation.sql` | Ridgeline Ops Pro: shares invoices, quotes, storms, route runs, property prices and the edit log with the team (never prices to crew), and adds private storage for photos and property documents. Paste it after 0003. |
+| `migrations/0007_subcontractors.sql` | Ridgeline Ops Pro phase 7: the Subcontractor role (sees only the stops sent to them, never prices or other clients), sub pay statements and payments, and weekly timesheet approval. Paste it after 0006. |
 | `functions/team/index.ts` | A small server program ("Edge Function") the app uses to create, change and remove employee logins. |
 | `tests/` | Automated checks of the security rules and of the Edge Function (for developers; you don't need them). |
 
@@ -47,6 +49,13 @@ Employees get made-up email addresses that can't receive mail, and you should be
    crew phones cannot show their truck or live arrival times on the hosted client tracker.
 6. Do the same with `supabase/migrations/0003_saved_routes.sql`. Without it, saved routes stay on the phone they were
    made on and the crew does not get the routes assigned to them; everything else syncs as usual.
+7. Do the same with `supabase/migrations/0004_pro_foundation.sql`. Without it, invoices, quotes, storms, route runs,
+   property prices and the edit log stay on the phone they were made on, and photos and documents are not uploaded.
+   After running it, redeploy the `team` function (step 4) so deleting the account also deletes stored files.
+8. After 0005 and 0006, do the same with `supabase/migrations/0007_subcontractors.sql`. Without it, the Subcontractor
+   role cannot be given out, sub route cards and pay statements are not shared, and timesheet approvals stay on the
+   phone they were made on. After running it, redeploy the `team` function (step 4) so it accepts the Subcontractor
+   role and keeps a subcontractor's permissions to logging visits and the time clock.
 
 ### 4. Deploy the `team` Edge Function
 Pick **one** of the two ways. Either way, **JWT verification must stay ON** (it is on by default). Do not turn it off
@@ -118,7 +127,8 @@ may do. They sign in on their own phones with just that username and password.
   employee read only their own crew key, and only while they are active with *Log visits*; only the owner writes rows.
   When an employee is switched off, removed or loses *Log visits*, the owner's phone revokes the crew key on the
   tracker server at its next sync, so it stops working even on a phone that kept a copy.
-- **Photos** (coming in round 2) go into a private storage bucket called `photos`, one folder per business.
+- **Photos and documents** (after migration 0004) go into private storage buckets called `photos` and `documents`,
+  one folder per business. Each file is stored under its SHA-256, so it is never overwritten.
 
 ## Costs
 

@@ -100,11 +100,11 @@ public enum ToolCatalog {
         ToolInfo(.emailBlast, .clients, "Email clients", "Send one email to every client who agreed to get email",
                  permission: .editClients, feature: .clientBroadcasts, keywords: ["blast", "newsletter", "announce", "message", "marketing"]),
         ToolInfo(.seasonLinks, .clients, "Winter page links", "Send each client their private page for the season",
-                 permission: .editClients, keywords: ["portal", "text", "message", "link"]),
+                 permission: .editClients, feature: .clientPages, keywords: ["portal", "text", "message", "link"]),
         ToolInfo(.reviews, .clients, "Review requests", "Ask happy clients for a Google review",
                  permission: .manageSettings, keywords: ["google", "yelp", "stars", "rating"]),
         ToolInfo(.importClients, .clients, "Import clients", "Bring in clients from a spreadsheet or your contacts",
-                 permission: .editClients, keywords: ["csv", "spreadsheet", "contacts", "export"]),
+                 permission: .editClients, feature: .importClients, keywords: ["csv", "spreadsheet", "contacts", "export"]),
 
         ToolInfo(.team, .business, "Team", "Add your crew, give each a login and set what they can do",
                  permission: .viewTeam, keywords: ["employees", "crew", "staff"]),
@@ -113,14 +113,17 @@ public enum ToolCatalog {
         ToolInfo(.timesheets, .business, "Timesheets", "Everyone's hours, ready for payroll",
                  permission: .viewTeam, keywords: ["payroll", "hours", "wages"]),
         ToolInfo(.website, .business, "Website and tracker", "Put a live plow tracker and tips box on your website",
-                 permission: .manageSettings, keywords: ["embed", "wix", "squarespace", "wordpress"]),
+                 permission: .manageSettings, feature: .clientPages, keywords: ["embed", "wix", "squarespace", "wordpress"]),
         ToolInfo(.assistant, .business, "AI assistant", "Ask in plain words: add a job, find a client, plan a day",
                  crewVisible: true, keywords: ["ai", "chat", "help", "ask"]),
         ToolInfo(.whatsNew, .business, "What's new", "The latest changes to the app, in plain words",
                  crewVisible: true, keywords: ["updates", "release", "changes", "news"]),
-        ToolInfo(.subscription, .business, "Subscription", "Your plan, the free trial and upgrades",
-                 keywords: ["plan", "billing", "upgrade", "max", "pro"]),
+        ToolInfo(.subscription, .business, "Subscription", "Your plan, the free trial, the Winter pass and upgrades",
+                 keywords: ["plan", "billing", "upgrade", "solo", "crew", "winter pass", "free"]),
     ]
+
+    /// What a subcontractor's Tools tab lists, at most (each still needs its permission).
+    public static let subcontractorTools: Set<ToolID> = [.route, .visits, .proof, .timeClock, .weather, .whatsNew]
 
     public static func info(_ id: ToolID) -> ToolInfo { all.first { $0.id == id }! }
 
@@ -158,7 +161,13 @@ public enum ToolCatalog {
 extension AppData {
     /// The Tools tab for whoever is signed in.
     public func toolSections(search: String = "") -> [ToolGroup] {
-        ToolCatalog.sections(isOwner: isOwnerSession, can: { can($0) }, search: search)
+        let groups = ToolCatalog.sections(isOwner: isOwnerSession, can: { can($0) }, search: search)
+        guard isSubcontractorSession else { return groups }
+        // A subcontractor gets only the field tools for the stops sent to them (FeatureAccess.swift).
+        return groups.compactMap { g in
+            let tools = g.tools.filter { ToolCatalog.subcontractorTools.contains($0.id) }
+            return tools.isEmpty ? nil : ToolGroup(section: g.section, tools: tools)
+        }
     }
 
     /// Requests waiting for an answer: the badge on the Tools tab now that Requests lives there.

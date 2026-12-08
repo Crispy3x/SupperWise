@@ -10,6 +10,12 @@ import Foundation
 // - A round pushes first, then pulls. A pulled row replaces the local item (last write wins on the server), except while
 //   the local item has a change not pushed yet that this login is allowed to push: that change is kept and wins next push.
 // - Visits are append-only proof. A pulled visit is added once and never edited or removed (see VisitLog.appendSynced).
+// - Audit entries (AuditTrail.swift) are append-only too: pushed once, never deleted, a pulled one is added once (only
+//   the server time is filled in later).
+// - Phase 1 kinds (invoices, quotes, storms, storm runs, route runs, audit entries, property pricing) are pushed only once
+//   the server has migration 0004 (`TeamSyncState.serverLevel`), so a server without it never refuses them.
+// - Pricing never reaches the crew: invoices, quotes and property prices (`sitePrivate`) are read only with revenue or
+//   quote permissions, on the server (row security) and again here.
 
 // Rows carry their `data` as JSONValue (AssistantTypes.swift), so it can be stored without knowing its type.
 
@@ -25,6 +31,8 @@ public struct SyncRow: Equatable, Sendable, Codable {
     public var customerID: UUID?
     public var seq: Int64?
     public var updatedBy: String?
+    /// The server's time for the row (pulled rows only). Never sent: the server sets it.
+    public var updatedAt: Date?
 
     public init(businessID: UUID, kind: String, id: UUID, data: JSONValue, deleted: Bool = false, assignees: [UUID] = [],
                 siteID: UUID? = nil, customerID: UUID? = nil, seq: Int64? = nil, updatedBy: String? = nil) {
@@ -44,7 +52,7 @@ public struct SyncRow: Equatable, Sendable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case businessID = "business_id", kind, id, data, deleted, assignees, siteID = "site_id", customerID = "customer_id", seq
-        case updatedBy = "updated_by"
+        case updatedBy = "updated_by", updatedAt = "updated_at"
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +67,7 @@ public struct SyncRow: Equatable, Sendable, Codable {
         customerID = try c.decodeIfPresent(UUID.self, forKey: .customerID)
         seq = try c.decodeIfPresent(Int64.self, forKey: .seq)
         updatedBy = try c.decodeIfPresent(String.self, forKey: .updatedBy)
+        updatedAt = (try? c.decodeIfPresent(String.self, forKey: .updatedAt)).flatMap { $0.flatMap(TeamSync.parseServerTime) }
     }
 
     /// Exactly the columns of the contract's push body. The server sets updated_by, updated_at and seq.
@@ -75,9 +84,43 @@ public struct SyncRow: Equatable, Sendable, Codable {
     }
 }
 
-/// Round 1 kinds, in the order pulled rows are applied (people before pay, clients and sites before jobs and visits).
+/// Synced kinds, in the order pulled rows are applied (people before pay, clients and sites before jobs and visits,
+/// sites before their private part).
 public enum SyncKind: String, CaseIterable, Codable, Sendable {
     case customer, site, member, memberPay, job, visit, timeEntry
+    // Ridgeline Ops Pro, phase 1 (server migration 0004).
+    case invoice, quote, storm, stormRun, routeRun, auditEntry, sitePrivate
+    // Phase 3 (server migration 0006): who took which stop of a storm (StormDispatch.swift).
+    case stopClaim
+    // Phase 7 (server migration 0007): stops sent to a subcontractor (Subcontractors.swift), their pay statement and the
+    // payments made to them (SubPay.swift), and weekly timesheet approvals (TimesheetApproval.swift).
+    case subRoute, subStatement, subPayment, timesheetWeek
+
+    /// The kinds synced since team sync first shipped (migration 0001).
+    public static let roundOne: Set<SyncKind> = [.customer, .site, .member, .memberPay, .job, .visit, .timeEntry]
+
+    /// The server migration level a kind needs before it is pushed.
+    public var requiredServerLevel: Int {
+        if SyncKind.roundOne.contains(self) { return 0 }
+        switch self {
+        case .stopClaim: return TeamSync.stormDispatchLevel
+        case .subRoute, .subStatement, .subPayment, .timesheetWeek: return TeamSync.subcontractorLevel
+        default: return TeamSync.proFoundationLevel
+        }
+    }
+
+    /// Kinds the office's phone works out from other records (never typed): a sub's route cards and pay statement.
+    /// Only phones that see everything they are made from send them; a subcontractor's phone keeps the ones it receives.
+    public var isDerived: Bool { self == .subRoute || self == .subStatement }
+
+    /// The only kinds a subcontractor's phone sends or receives. Everything else (clients, properties, jobs, prices,
+    /// invoices, storms of the whole business, other people's pay) never reaches it.
+    public static let subcontractorKinds: Set<SyncKind> = [.member, .visit, .timeEntry, .routeRun, .stopClaim, .subRoute, .subStatement, .timesheetWeek]
+    /// Of those, what a subcontractor's phone may send.
+    public static let subcontractorWritable: Set<SyncKind> = [.visit, .timeEntry, .routeRun, .stopClaim, .timesheetWeek]
+
+    /// Append-only kinds: pushed once, never deleted, never overwritten by a pull.
+    public var isAppendOnly: Bool { self == .visit || self == .auditEntry }
 }
 
 /// What a `memberPay` row holds: pay is kept out of the `member` row, which every employee can read.
@@ -89,20 +132,25 @@ public struct MemberPay: Equatable, Codable, Sendable {
     public var pinHash: String?
     public var pinSalt: String?
     public var pinIterations: Int?
-    public init(memberID: UUID, hourlyRate: Money?, pinHash: String? = nil, pinSalt: String? = nil, pinIterations: Int? = nil) {
+    /// How a subcontractor is paid (phase 7). Left out when nil, so other rows keep their bytes.
+    public var subPay: SubPayTerms?
+    public init(memberID: UUID, hourlyRate: Money?, pinHash: String? = nil, pinSalt: String? = nil, pinIterations: Int? = nil,
+                subPay: SubPayTerms? = nil) {
         self.memberID = memberID
         self.hourlyRate = hourlyRate
         self.pinHash = pinHash
         self.pinSalt = pinSalt
         self.pinIterations = pinIterations
+        self.subPay = subPay
     }
 
     init(_ m: TeamMember) {
-        self.init(memberID: m.id, hourlyRate: m.hourlyRate, pinHash: m.pinHash, pinSalt: m.pinSalt, pinIterations: m.pinIterations)
+        self.init(memberID: m.id, hourlyRate: m.hourlyRate, pinHash: m.pinHash, pinSalt: m.pinSalt, pinIterations: m.pinIterations,
+                  subPay: m.subPayTerms)
     }
 
     /// Nothing private set: no pay and no PIN.
-    var isEmpty: Bool { hourlyRate == nil && pinHash == nil }
+    var isEmpty: Bool { hourlyRate == nil && pinHash == nil && subPay == nil }
 }
 
 /// This device's link to a team sync business. Saved in AppData; holds no password and no token.
@@ -136,6 +184,10 @@ public struct TeamSyncState: Equatable, Codable, Sendable {
     public var routesSynced: [String: Date] = [:]
     /// Saved routes deleted here: route id -> when. Pushed as deleted rows, then dropped.
     public var routeTombstones: [String: Date] = [:]
+    /// Which server migrations this business has (0 = team sync round 1; 4 = 0004_pro_foundation.sql). Checked by the app
+    /// with the `ridgeline_schema_level` function; kinds that need a higher level stay on this phone until then.
+    public var serverLevel: Int = 0
+    public var serverLevelCheckedAt: Date?
 
     public init(businessID: UUID, businessName: String = "", role: String = "owner", memberID: UUID? = nil, login: String = "") {
         self.businessID = businessID
@@ -149,7 +201,7 @@ public struct TeamSyncState: Equatable, Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case businessID, businessName, role, memberID, permissions, disabled, login, cursor, kindsVersion, fingerprints, tombstones
-        case lastSyncAt, lastError, cloudLogins, accessSent, routesSynced, routeTombstones
+        case lastSyncAt, lastError, cloudLogins, accessSent, routesSynced, routeTombstones, serverLevel, serverLevelCheckedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -171,6 +223,8 @@ public struct TeamSyncState: Equatable, Codable, Sendable {
         accessSent = try c.decodeIfPresent([String: String].self, forKey: .accessSent) ?? [:]
         routesSynced = (try? c.decodeIfPresent([String: Date].self, forKey: .routesSynced)) ?? [:]
         routeTombstones = (try? c.decodeIfPresent([String: Date].self, forKey: .routeTombstones)) ?? [:]
+        serverLevel = (try? c.decodeIfPresent(Int.self, forKey: .serverLevel)) ?? 0
+        serverLevelCheckedAt = try? c.decodeIfPresent(Date.self, forKey: .serverLevelCheckedAt)
     }
 
     /// After restoring a backup: keep the link, forget what was synced, so the backup's items are pushed and the
@@ -193,13 +247,16 @@ public struct SyncWriter: Equatable, Sendable {
     public var memberID: UUID?
     public var permissions: Set<Permission>
     public var disabled: Bool
+    /// A subcontractor's login (phase 7): only `SyncKind.subcontractorKinds`, and only what their role may do.
+    public var isSubcontractor: Bool = false
 
     public static let owner = SyncWriter(isOwner: true, memberID: nil, permissions: Set(Permission.allCases), disabled: false)
 
-    public init(isOwner: Bool, memberID: UUID?, permissions: Set<Permission>, disabled: Bool) {
+    public init(isOwner: Bool, memberID: UUID?, permissions: Set<Permission>, disabled: Bool, isSubcontractor: Bool = false) {
         self.isOwner = isOwner
         self.memberID = memberID
-        self.permissions = permissions
+        self.isSubcontractor = isSubcontractor && !isOwner
+        self.permissions = self.isSubcontractor ? permissions.intersection(TeamRole.subcontractorPermissions) : permissions
         self.disabled = disabled
     }
 
@@ -208,15 +265,20 @@ public struct SyncWriter: Equatable, Sendable {
             self = .owner
         } else {
             self = SyncWriter(isOwner: false, memberID: state.memberID,
-                              permissions: Set(state.permissions.compactMap { Permission(rawValue: $0) }), disabled: state.disabled)
+                              permissions: Set(state.permissions.compactMap { Permission(rawValue: $0) }), disabled: state.disabled,
+                              isSubcontractor: state.role == TeamRole.subcontractor.rawValue)
         }
     }
 
     /// `existing`: the row was synced before. A crew member who only logs visits may change an existing job assigned to
     /// them (its status), never create or delete one.
-    public func mayWrite(_ kind: SyncKind, assignees: [UUID] = [], existing: Bool = true, deleting: Bool = false) -> Bool {
+    /// `entity`: for an audit entry, the kind of record it is about.
+    public func mayWrite(_ kind: SyncKind, assignees: [UUID] = [], existing: Bool = true, deleting: Bool = false,
+                         entity: AuditEntityKind? = nil) -> Bool {
         if disabled { return false }
+        if kind.isAppendOnly && deleting { return false }
         if isOwner { return true }
+        if isSubcontractor && !SyncKind.subcontractorWritable.contains(kind) { return false }
         let p = permissions
         switch kind {
         case .customer, .site: return p.contains(.editClients)
@@ -227,13 +289,106 @@ public struct SyncWriter: Equatable, Sendable {
         case .visit: return p.contains(.logVisits)
         case .timeEntry: return p.contains(.useTimeClock) || p.contains(.manageTeam)
         case .member, .memberPay: return p.contains(.manageTeam)
+        case .invoice: return p.contains(.viewRevenue)
+        case .quote: return p.contains(.editQuotes)
+        case .sitePrivate: return p.contains(.viewRevenue) || p.contains(.editQuotes)
+        case .storm, .stormRun: return p.contains(.editJobs)
+        case .stopClaim:
+            // A driver claims stops for themselves only (the server checks the claim names them too).
+            if p.contains(.editJobs) { return true }
+            guard p.contains(.logVisits), let me = memberID else { return false }
+            return assignees == [me]
+        case .routeRun:
+            if p.contains(.editJobs) { return true }
+            guard p.contains(.logVisits), let me = memberID else { return false }
+            return assignees.contains(me)
+        case .auditEntry:
+            switch entity ?? .other {
+            case .invoice: return p.contains(.viewRevenue)
+            case .quote: return p.contains(.editQuotes) || p.contains(.viewRevenue)
+            case .customer, .site: return p.contains(.editClients)
+            case .sitePrivate: return p.contains(.viewRevenue) || p.contains(.editQuotes)
+            case .storm: return p.contains(.editJobs)
+            case .timesheet: return p.contains(.manageTeam)
+            case .subPayment: return p.contains(.viewRevenue) || p.contains(.manageTeam)
+            case .other: return false
+            }
+        case .subRoute: return p.contains(.editJobs)
+        case .subStatement, .subPayment: return p.contains(.viewRevenue) || p.contains(.manageTeam)
+        case .timesheetWeek:
+            // Team managers approve; the person submits their own week (the server allows only "submitted" from them).
+            if p.contains(.manageTeam) { return true }
+            guard p.contains(.useTimeClock), let me = memberID else { return false }
+            return assignees.contains(me)
+        }
+    }
+
+    /// Whether this phone works out the derived kinds (a sub's route cards and statements) and sends them: it must see
+    /// everything they are made from, so two office phones do not send different versions.
+    public func mayDerive(_ kind: SyncKind) -> Bool {
+        guard kind.isDerived, !disabled, !isSubcontractor else { return false }
+        if isOwner { return true }
+        let p = permissions
+        switch kind {
+        case .subRoute: return p.contains(.editJobs) && p.contains(.viewClients) && p.contains(.viewAllJobs)
+        case .subStatement: return (p.contains(.viewRevenue) || p.contains(.manageTeam)) && p.contains(.viewAllJobs)
+        default: return false
+        }
+    }
+
+    /// Whether this login may hold a pulled row of this kind. Row security already filters on the server; this is the
+    /// same rule again on the phone, so pricing never lands on a crew phone even if a server policy were wrong.
+    public func mayRead(_ kind: SyncKind, entity: AuditEntityKind? = nil) -> Bool {
+        if isOwner { return true }
+        if isSubcontractor { return SyncKind.subcontractorKinds.contains(kind) }
+        let p = permissions
+        let seesQuotes = p.contains(.viewQuotes) || p.contains(.editQuotes) || p.contains(.viewRevenue)
+        switch kind {
+        case .invoice: return p.contains(.viewRevenue)
+        case .quote, .sitePrivate: return seesQuotes
+        case .auditEntry:
+            switch entity ?? .other {
+            case .invoice: return p.contains(.viewRevenue)
+            case .quote, .sitePrivate: return seesQuotes
+            case .customer, .site: return p.contains(.viewClients) || p.contains(.editClients)
+            case .storm: return true
+            case .timesheet: return p.contains(.viewTeam) || p.contains(.manageTeam)
+            case .subPayment: return p.contains(.viewRevenue) || p.contains(.manageTeam)
+            case .other: return false
+            }
+        case .subPayment: return p.contains(.viewRevenue) || p.contains(.manageTeam)
+        default: return true
         }
     }
 }
 
 public enum TeamSync {
     /// Bump when the app starts syncing more kinds, so devices pull everything again.
-    public static let kindsVersion = 1
+    public static let kindsVersion = 4
+    /// The server level of supabase/migrations/0004_pro_foundation.sql.
+    public static let proFoundationLevel = 4
+    /// The server level of supabase/migrations/0006_storms_dispatch.sql (stop claims and crew locations).
+    public static let stormDispatchLevel = 6
+    /// The server level of supabase/migrations/0007_subcontractors.sql (subcontractors, their pay, timesheet approvals).
+    public static let subcontractorLevel = 7
+
+    /// Postgres timestamps as PostgREST sends them ("2026-12-07T19:30:54.123456+00:00"); nil when unreadable.
+    public static func parseServerTime(_ text: String) -> Date? {
+        var t = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "T")
+        // Keep at most 3 fraction digits, which ISO8601DateFormatter reads everywhere.
+        if let dot = t.firstIndex(of: "."), let tIndex = t.firstIndex(of: "T"), dot > tIndex {
+            let afterDot = t[t.index(after: dot)...]
+            let digits = afterDot.prefix { $0.isNumber }
+            let rest = afterDot.dropFirst(digits.count)
+            t = String(t[..<dot]) + "." + String((digits + "000").prefix(3)) + rest
+        }
+        if t.hasSuffix("+00") { t += ":00" }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: t) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: t)
+    }
 
     public static func key(_ kind: String, _ id: UUID) -> String { "\(kind)/\(id.uuidString.lowercased())" }
     public static func key(_ kind: SyncKind, _ id: UUID) -> String { key(kind.rawValue, id) }
@@ -276,6 +431,7 @@ public enum TeamSync {
         copy.pinSalt = nil
         copy.pinIterations = nil
         copy.pinLockout = nil
+        copy.subPayTerms = nil
         return copy
     }
 
@@ -309,14 +465,16 @@ public enum TeamSync {
         public let assignees: [UUID]
         public let siteID: UUID?
         public let customerID: UUID?
+        /// For an audit entry: what it is about (decides who may write and read it).
+        public var entity: AuditEntityKind? = nil
         public var key: String { TeamSync.key(kind, id) }
     }
 
     private static func item<T: Encodable>(_ kind: SyncKind, _ id: UUID, _ value: T, assignees: [UUID] = [], siteID: UUID? = nil,
-                                           customerID: UUID? = nil, fingerprint: String? = nil) -> LocalItem? {
+                                           customerID: UUID? = nil, fingerprint: String? = nil, entity: AuditEntityKind? = nil) -> LocalItem? {
         guard let json = try? makeEncoder().encode(value) else { return nil }
         return LocalItem(kind: kind, id: id, fingerprint: fingerprint ?? hexDigest(json), json: json, assignees: assignees,
-                         siteID: siteID, customerID: customerID)
+                         siteID: siteID, customerID: customerID, entity: entity)
     }
 
     /// Every synced item on this device, built for one kind or all.
@@ -328,7 +486,8 @@ public enum TeamSync {
             for c in data.customers where wanted(c.id) { if let i = item(.customer, c.id, c, customerID: c.id) { out.append(i) } }
         }
         if kinds.contains(.site) {
-            for s in data.sites where wanted(s.id) { if let i = item(.site, s.id, s, siteID: s.id, customerID: s.customerID) { out.append(i) } }
+            // Prices and contract documents never go in the site row, which crew phones can read (see `.sitePrivate`).
+            for s in data.sites where wanted(s.id) { if let i = item(.site, s.id, s.publicCopy, siteID: s.id, customerID: s.customerID) { out.append(i) } }
         }
         if kinds.contains(.member) {
             for m in data.team where wanted(m.id) {
@@ -354,7 +513,68 @@ public enum TeamSync {
         }
         if kinds.contains(.timeEntry) {
             for t in data.timeEntries where wanted(t.id) {
-                if let i = item(.timeEntry, t.id, t, siteID: t.siteID, customerID: t.siteID.flatMap { siteOwner[$0] }) { out.append(i) }
+                // The person and the lead who clocked them in can both read and close the shift (0005_crew_clock.sql).
+                var people: [UUID] = []
+                for p in [t.memberID, t.crewLeadID].compactMap({ $0 }) where !people.contains(p) { people.append(p) }
+                if let i = item(.timeEntry, t.id, t, assignees: people, siteID: t.siteID, customerID: t.siteID.flatMap { siteOwner[$0] }) { out.append(i) }
+            }
+        }
+        if kinds.contains(.invoice) {
+            for v in data.invoices where wanted(v.id) {
+                if let i = item(.invoice, v.id, v, siteID: v.siteID, customerID: v.customerID) { out.append(i) }
+            }
+        }
+        if kinds.contains(.quote) {
+            for q in data.quotes where wanted(q.id) { if let i = item(.quote, q.id, q, customerID: q.customerID) { out.append(i) } }
+        }
+        if kinds.contains(.storm) {
+            for st in data.storms where wanted(st.id) { if let i = item(.storm, st.id, st) { out.append(i) } }
+        }
+        if kinds.contains(.stormRun) {
+            for r in data.stormRuns where wanted(r.id) { if let i = item(.stormRun, r.id, r) { out.append(i) } }
+        }
+        if kinds.contains(.routeRun) {
+            for r in data.routeRunRecords where wanted(r.id) { if let i = item(.routeRun, r.id, r, assignees: r.driverIDs) { out.append(i) } }
+        }
+        if kinds.contains(.auditEntry) {
+            for e in data.auditLog where wanted(e.id) {
+                let customer: UUID? = e.entityKind == .customer ? e.entityID : nil
+                let site: UUID? = e.entityKind == .site || e.entityKind == .sitePrivate ? e.entityID : nil
+                if let i = item(.auditEntry, e.id, e, siteID: site, customerID: customer ?? site.flatMap { siteOwner[$0] }, entity: e.entityKind) {
+                    out.append(i)
+                }
+            }
+        }
+        if kinds.contains(.stopClaim) {
+            for c in data.stormStopClaims where wanted(c.id) {
+                if let i = item(.stopClaim, c.id, c, assignees: c.memberID.map { [$0] } ?? [], siteID: c.siteID, customerID: siteOwner[c.siteID]) {
+                    out.append(i)
+                }
+            }
+        }
+        if kinds.contains(.sitePrivate) {
+            for s in data.sites where wanted(s.id) {
+                if let i = item(.sitePrivate, s.id, s.privateDetails, siteID: s.id, customerID: s.customerID) { out.append(i) }
+            }
+        }
+        let writer = writer(for: data)
+        if kinds.contains(.subRoute) && writer.mayDerive(.subRoute) {
+            for c in data.derivedSubRouteCards() where wanted(c.id) {
+                if let i = item(.subRoute, c.id, c, assignees: [c.memberID]) { out.append(i) }
+            }
+        }
+        if kinds.contains(.subStatement) && writer.mayDerive(.subStatement) {
+            for m in data.subcontractors where wanted(m.id) {
+                guard let st = data.subStatement(memberID: m.id) else { continue }
+                if let i = item(.subStatement, m.id, st, assignees: [m.id]) { out.append(i) }
+            }
+        }
+        if kinds.contains(.subPayment) {
+            for p in data.subPayments where wanted(p.id) { if let i = item(.subPayment, p.id, p, assignees: [p.memberID]) { out.append(i) } }
+        }
+        if kinds.contains(.timesheetWeek) {
+            for w in data.timesheetWeeks where wanted(w.id) {
+                if let i = item(.timesheetWeek, w.id, w, assignees: w.memberID.map { [$0] } ?? []) { out.append(i) }
             }
         }
         return out
@@ -387,14 +607,21 @@ public enum TeamSync {
         let writer = SyncWriter(state: state)
         var out = Outgoing()
         var present = Set<String>()
-        for item in localItems(data) {
+        let kinds = Set(SyncKind.allCases.filter { $0.requiredServerLevel <= state.serverLevel
+            && (!writer.isSubcontractor || SyncKind.subcontractorWritable.contains($0))
+            && (!$0.isDerived || writer.mayDerive($0)) })
+        for item in localItems(data, only: kinds) {
             let key = item.key
             present.insert(key)
             let synced = state.fingerprints[key]
             guard synced != item.fingerprint else { continue }
             // No pay or PIN set and never shared: nothing to tell anyone (crew phones never see pay at all).
             if item.kind == .memberPay, synced == nil, data.team.first(where: { $0.id == item.id }).map({ MemberPay($0).isEmpty }) ?? true { continue }
-            guard writer.mayWrite(item.kind, assignees: item.assignees, existing: synced != nil) else { out.notAllowed += 1; continue }
+            // Likewise a property with no prices and no contract documents that was never shared.
+            if item.kind == .sitePrivate, synced == nil, data.sites.first(where: { $0.id == item.id }).map({ $0.privateDetails.isEmpty }) ?? true { continue }
+            // An audit entry is pushed once; it is never sent again (the server keeps the first copy anyway).
+            if item.kind == .auditEntry, synced != nil { continue }
+            guard writer.mayWrite(item.kind, assignees: item.assignees, existing: synced != nil, entity: item.entity) else { out.notAllowed += 1; continue }
             guard let value = try? makeDecoder().decode(JSONValue.self, from: item.json) else { continue }
             out.rows.append(SyncRow(businessID: state.businessID, kind: item.kind.rawValue, id: item.id, data: value,
                                     assignees: item.assignees, siteID: item.siteID, customerID: item.customerID))
@@ -402,7 +629,8 @@ public enum TeamSync {
         }
         let gone = Set(state.fingerprints.keys).union(state.tombstones.keys).subtracting(present)
         for key in gone.sorted() {
-            guard let parsed = parse(key), parsed.kind != .visit else { continue }   // proof is never deleted
+            guard let parsed = parse(key), !parsed.kind.isAppendOnly else { continue }   // proof and the edit log are never deleted
+            guard kinds.contains(parsed.kind) else { continue }
             if state.tombstones[key] == nil { out.newTombstones.append(key) }
             guard writer.mayWrite(parsed.kind, existing: true, deleting: true) else { out.notAllowed += 1; continue }
             out.rows.append(SyncRow(businessID: state.businessID, kind: parsed.kind.rawValue, id: parsed.id, data: .object([:]), deleted: true))
@@ -450,6 +678,7 @@ public enum TeamSync {
         guard var state = data.teamSync else { return ApplyResult() }
         let writer = SyncWriter(state: state)
         var result = ApplyResult()
+        var subRoutesChanged = false
         var latest: [String: SyncRow] = [:]
         var highest = cursor(for: state)
         for row in rows where row.businessID == state.businessID {
@@ -464,22 +693,54 @@ public enum TeamSync {
         }
         for row in sorted {
             guard let kind = SyncKind(rawValue: row.kind) else { result.skipped += 1; continue }
+            let entity: AuditEntityKind? = kind == .auditEntry ? decode(AuditEntityKindProbe.self, from: row.data)?.entityKind : nil
+            guard writer.mayRead(kind, entity: entity) else { result.skipped += 1; continue }
             let key = row.key
+            // A subcontractor's phone keeps what it is sent of the derived kinds, and sends none of them back.
+            if writer.isSubcontractor && kind.isDerived {
+                if row.deleted { remove(kind, row.id, from: &data) } else if !upsert(kind, row, into: &data) { result.skipped += 1; continue }
+                subRoutesChanged = subRoutesChanged || kind == .subRoute
+                result.applied += 1
+                continue
+            }
+            // An office phone does not keep derived rows; it remembers what the server has, so it sends its own
+            // version only when that differs. A phone that does not work them out ignores them.
+            if kind.isDerived && !writer.mayDerive(kind) { result.skipped += 1; continue }
+            // A phone that works them out only notes what the server holds: its own version goes up next push if it
+            // differs (both office phones derive from the same records, so they settle on the same rows).
+            if kind.isDerived {
+                state.tombstones[key] = nil
+                state.fingerprints[key] = row.deleted ? nil : derivedFingerprint(kind, row)
+                result.applied += 1
+                continue
+            }
             let localItem = localItems(data, only: [kind], id: row.id).first
             let local = localItem?.fingerprint
             let synced = state.fingerprints[key]
             // A change made here and not pushed yet wins, if this login may push it. Otherwise the remote row wins.
             // A person who just arrived in this same batch has an empty pay item here; that is not an edit of ours.
             let emptyNewPay = kind == .memberPay && synced == nil && (data.team.first(where: { $0.id == row.id }).map { MemberPay($0).isEmpty } ?? true)
-            let unpushedEdit = local != nil && local != synced && !emptyNewPay
+            // Likewise a property that just arrived has no prices here yet.
+            let emptyNewPrivate = kind == .sitePrivate && synced == nil && (data.sites.first(where: { $0.id == row.id }).map { $0.privateDetails.isEmpty } ?? true)
+            var unpushedEdit = local != nil && local != synced && !emptyNewPay && !emptyNewPrivate
+            // Two drivers claimed the same stop: the same rule as the server decides, so every phone ends up agreeing.
+            if unpushedEdit, kind == .stopClaim, !row.deleted, let mine = data.stormStopClaims.first(where: { $0.id == row.id }),
+               let theirs = decode(StormStopClaim.self, from: row.data), StormStopClaims.winner(mine, theirs) == theirs {
+                unpushedEdit = false
+            }
             let unpushedDelete = local == nil && state.tombstones[key] != nil
-            if (unpushedEdit || unpushedDelete) && kind != .visit
-                && writer.mayWrite(kind, assignees: localItem?.assignees ?? [], existing: synced != nil, deleting: unpushedDelete) {
+            // A decided week (approved or sent back) from a manager wins over the person's own unsent "submitted".
+            if unpushedEdit, kind == .timesheetWeek, !writer.permissions.contains(.manageTeam), !writer.isOwner,
+               let theirs = decode(TimesheetWeek.self, from: row.data), theirs.status == .approved || theirs.status == .sentBack {
+                unpushedEdit = false
+            }
+            if (unpushedEdit || unpushedDelete) && !kind.isAppendOnly
+                && writer.mayWrite(kind, assignees: localItem?.assignees ?? [], existing: synced != nil, deleting: unpushedDelete, entity: localItem?.entity) {
                 result.keptLocal += 1
                 continue
             }
             if row.deleted {
-                if kind != .visit { remove(kind, row.id, from: &data) }
+                if !kind.isAppendOnly { remove(kind, row.id, from: &data) }
                 state.fingerprints[key] = nil
                 state.tombstones[key] = nil
                 result.applied += 1
@@ -493,7 +754,17 @@ public enum TeamSync {
         state.cursor = highest
         state.kindsVersion = kindsVersion
         data.teamSync = state
+        if subRoutesChanged { data.applySubRoutes() }
         return result
+    }
+
+    /// The fingerprint a derived row would have if this phone had made it (decoded and encoded again the same way).
+    static func derivedFingerprint(_ kind: SyncKind, _ row: SyncRow) -> String? {
+        switch kind {
+        case .subRoute: return decode(SubRouteCard.self, from: row.data).flatMap { try? makeEncoder().encode($0) }.map(hexDigest)
+        case .subStatement: return decode(SubStatement.self, from: row.data).flatMap { try? makeEncoder().encode($0) }.map(hexDigest)
+        default: return nil
+        }
     }
 
     private static func upsert(_ kind: SyncKind, _ row: SyncRow, into data: inout AppData) -> Bool {
@@ -506,7 +777,9 @@ public enum TeamSync {
             put(v, &data.customers)
         case .site:
             guard let v = decode(Site.self, from: row.data), v.id == row.id else { return false }
-            put(v, &data.sites)
+            // The row has no prices or contract documents: keep the ones this phone has (they come in `sitePrivate`).
+            let here = data.sites.first { $0.id == v.id }
+            put(here.map { $0.mergingPrivate(into: v.publicCopy) } ?? v.publicCopy, &data.sites)
         case .job:
             guard let v = decode(Job.self, from: row.data), v.id == row.id else { return false }
             put(v, &data.jobs)
@@ -524,6 +797,7 @@ public enum TeamSync {
             v.pinSalt = here?.pinSalt
             v.pinIterations = here?.pinIterations
             v.pinLockout = here?.pinLockout   // wrong tries stay on this device
+            v.subPayTerms = here?.subPayTerms
             put(v, &data.team)
         case .memberPay:
             guard let v = decode(MemberPay.self, from: row.data), v.memberID == row.id else { return false }
@@ -534,9 +808,56 @@ public enum TeamSync {
             data.team[i].pinHash = pinOK ? v.pinHash : nil
             data.team[i].pinSalt = pinOK ? v.pinSalt : nil
             data.team[i].pinIterations = pinOK ? v.pinIterations.map { min(max($0, 1), 200_000) } : nil
+            data.team[i].subPayTerms = v.subPay
+        case .invoice:
+            guard let v = decode(Invoice.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.invoices)
+        case .quote:
+            guard let v = decode(Quote.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.quotes)
+        case .storm:
+            guard let v = decode(StormEvent.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.storms)
+        case .stormRun:
+            guard let v = decode(StormRun.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.stormRuns)
+        case .routeRun:
+            guard let v = decode(RouteRunRecord.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.routeRunRecords)
+        case .auditEntry:
+            guard var v = decode(AuditEntry.self, from: row.data), v.id == row.id else { return false }
+            if let i = data.auditLog.firstIndex(where: { $0.id == v.id }) {
+                // Already here: left as recorded, except the server's time once it is known.
+                if data.auditLog[i].serverAt == nil, let at = row.updatedAt ?? v.serverAt { data.auditLog[i].serverAt = at }
+            } else {
+                if v.serverAt == nil { v.serverAt = row.updatedAt }
+                data.auditLog.append(v)
+            }
+        case .stopClaim:
+            guard let v = decode(StormStopClaim.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.stormStopClaims)
+        case .sitePrivate:
+            guard let v = decode(SitePrivateDetails.self, from: row.data), v.siteID == row.id else { return false }
+            guard let i = data.sites.firstIndex(where: { $0.id == v.siteID }) else { return true }   // property not visible here
+            data.sites[i].applyPrivate(v)
+        case .subRoute:
+            guard let v = decode(SubRouteCard.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.subRoutes)
+        case .subStatement:
+            guard let v = decode(SubStatement.self, from: row.data), v.memberID == row.id else { return false }
+            if data.currentMember?.id == nil || data.currentMember?.id == v.memberID { data.subOwnStatement = v }
+        case .subPayment:
+            guard let v = decode(SubPayment.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.subPayments)
+        case .timesheetWeek:
+            guard let v = decode(TimesheetWeek.self, from: row.data), v.id == row.id else { return false }
+            put(v, &data.timesheetWeeks)
         }
         return true
     }
+
+    /// Reads only the entity kind of an audit entry row.
+    private struct AuditEntityKindProbe: Decodable { let entityKind: AuditEntityKind }
 
     private static func remove(_ kind: SyncKind, _ id: UUID, from data: inout AppData) {
         switch kind {
@@ -555,7 +876,21 @@ public enum TeamSync {
                 data.team[i].pinHash = nil
                 data.team[i].pinSalt = nil
                 data.team[i].pinIterations = nil
+                data.team[i].subPayTerms = nil
             }
+        case .invoice: data.invoices.removeAll { $0.id == id }
+        case .quote: data.quotes.removeAll { $0.id == id }
+        case .storm: data.storms.removeAll { $0.id == id }
+        case .stormRun: data.stormRuns.removeAll { $0.id == id }
+        case .routeRun: data.routeRunRecords.removeAll { $0.id == id }
+        case .auditEntry: break
+        case .stopClaim: data.stormStopClaims.removeAll { $0.id == id }
+        case .sitePrivate:
+            if let i = data.sites.firstIndex(where: { $0.id == id }) { data.sites[i].applyPrivate(SitePrivateDetails(siteID: id)) }
+        case .subRoute: data.subRoutes.removeAll { $0.id == id }
+        case .subStatement: if data.subOwnStatement?.memberID == id { data.subOwnStatement = nil }
+        case .subPayment: data.subPayments.removeAll { $0.id == id }
+        case .timesheetWeek: data.timesheetWeeks.removeAll { $0.id == id }
         }
     }
 
@@ -661,5 +996,23 @@ public enum TeamSync {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "MMM d"
         return "Synced \(f.string(from: at))"
+    }
+}
+
+// MARK: - Waiting to sync
+
+extension TeamSync {
+    /// Nil when team sync is off on this phone. Otherwise true when this item changed here and has not reached the team
+    /// yet (no signal, or the server is not ready for its kind), false when it is up to date.
+    public static func isPending(_ kind: SyncKind, id: UUID, in data: AppData) -> Bool? {
+        guard let state = data.teamSync else { return nil }
+        guard let item = localItems(data, only: [kind], id: id).first else { return false }
+        return state.fingerprints[item.key] != item.fingerprint
+    }
+
+    /// The ids of every item of `kind` waiting to sync. Empty when team sync is off.
+    public static func pendingIDs(_ kind: SyncKind, in data: AppData) -> Set<UUID> {
+        guard let state = data.teamSync else { return [] }
+        return Set(localItems(data, only: [kind]).filter { state.fingerprints[$0.key] != $0.fingerprint }.map(\.id))
     }
 }

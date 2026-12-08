@@ -78,6 +78,33 @@ public struct AppData: Equatable, Codable, Sendable {
     public var deletedTimeEntries: [TimeEntry] = []
     /// Named routes like "Crew 1" (see SavedRoutes.swift). Kept on this device only; not part of team sync yet.
     public var savedRoutes: [SavedRoute] = []
+    /// The shared, append-only edit log for invoices, quotes, clients, properties and storms (AuditTrail.swift).
+    public var auditLog: [AuditEntry] = []
+    /// Route runs with their stops, drivers and breadcrumb trail (RouteRunRecord.swift).
+    public var routeRunRecords: [RouteRunRecord] = []
+    /// Photos and documents waiting to upload to team storage (MediaUploads.swift). Empty while team sync is off.
+    public var uploadQueue = MediaUploadQueue()
+    /// Who took which stop of a storm (StormDispatch.swift), so two drivers on one route never do the same stop.
+    public var stormStopClaims: [StormStopClaim] = []
+    /// Card payments through Stripe Connect: settings, fee pass-through and sync cursors (StripePayments.swift).
+    public var onlinePayments = OnlinePaymentSettings()
+    /// Automatic customer emails, photos on client pages and what was already sent to the server (CustomerNotices.swift).
+    public var customerNotices = CustomerNoticeSettings()
+    // Ridgeline Ops Pro, phase 7. Every one decodes to empty when missing.
+    /// Payments to subcontractors (SubPay.swift). Synced to the people who manage pay.
+    public var subPayments: [SubPayment] = []
+    /// On a subcontractor's phone: the stops sent to them (Subcontractors.swift), and what was made from them here.
+    public var subRoutes: [SubRouteCard] = []
+    public var subMaterialized = SubMaterializedIDs()
+    /// On a subcontractor's phone: their own pay statement, as the owner's phone worked it out.
+    public var subOwnStatement: SubStatement? = nil
+    /// Weekly timesheet submissions and approvals (TimesheetApproval.swift).
+    public var timesheetWeeks: [TimesheetWeek] = []
+    public var timesheetSettings = TimesheetSettings()
+    /// Spreadsheet imports, newest last, kept so a whole import can be undone (BulkImport.swift).
+    public var importBatches: [BulkImportBatch] = []
+    /// QuickBooks Online sync: what was sent and what QuickBooks answered (QuickBooksSync.swift). Owner's phone only.
+    public var quickBooks = QBOSyncState()
 
     public init() {}
 
@@ -133,6 +160,20 @@ public struct AppData: Equatable, Codable, Sendable {
         ownerClockPIN = try? c.decodeIfPresent(OwnerClockPIN.self, forKey: .ownerClockPIN)
         deletedTimeEntries = (try? c.decodeIfPresent([TimeEntry].self, forKey: .deletedTimeEntries)) ?? []
         savedRoutes = (try? c.decodeIfPresent([SavedRoute].self, forKey: .savedRoutes)) ?? []
+        auditLog = (try? c.decodeIfPresent([AuditEntry].self, forKey: .auditLog)) ?? []
+        routeRunRecords = (try? c.decodeIfPresent([RouteRunRecord].self, forKey: .routeRunRecords)) ?? []
+        uploadQueue = (try? c.decodeIfPresent(MediaUploadQueue.self, forKey: .uploadQueue)) ?? MediaUploadQueue()
+        stormStopClaims = (try? c.decodeIfPresent([StormStopClaim].self, forKey: .stormStopClaims)) ?? []
+        onlinePayments = (try? c.decodeIfPresent(OnlinePaymentSettings.self, forKey: .onlinePayments)) ?? OnlinePaymentSettings()
+        customerNotices = (try? c.decodeIfPresent(CustomerNoticeSettings.self, forKey: .customerNotices)) ?? CustomerNoticeSettings()
+        subPayments = (try? c.decodeIfPresent([SubPayment].self, forKey: .subPayments)) ?? []
+        subRoutes = (try? c.decodeIfPresent([SubRouteCard].self, forKey: .subRoutes)) ?? []
+        subMaterialized = (try? c.decodeIfPresent(SubMaterializedIDs.self, forKey: .subMaterialized)) ?? SubMaterializedIDs()
+        subOwnStatement = try? c.decodeIfPresent(SubStatement.self, forKey: .subOwnStatement)
+        timesheetWeeks = (try? c.decodeIfPresent([TimesheetWeek].self, forKey: .timesheetWeeks)) ?? []
+        timesheetSettings = (try? c.decodeIfPresent(TimesheetSettings.self, forKey: .timesheetSettings)) ?? TimesheetSettings()
+        importBatches = (try? c.decodeIfPresent([BulkImportBatch].self, forKey: .importBatches)) ?? []
+        quickBooks = (try? c.decodeIfPresent(QBOSyncState.self, forKey: .quickBooks)) ?? QBOSyncState()
     }
 }
 

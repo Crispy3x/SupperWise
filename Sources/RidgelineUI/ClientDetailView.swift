@@ -11,6 +11,8 @@ private enum ClientSheet: Identifiable {
     case measure(Site)
     case property(Site?)
     case photo(Int)
+    case claimPacket(UUID)
+    case propertyReport(UUID)
 
     var id: String {
         switch self {
@@ -21,6 +23,8 @@ private enum ClientSheet: Identifiable {
         case .measure(let site): return "measure-\(site.id.uuidString)"
         case .property(let site): return "property-\(site?.id.uuidString ?? "new")"
         case .photo(let index): return "photo-\(index)"
+        case .claimPacket(let id): return "claim-\(id.uuidString)"
+        case .propertyReport(let id): return "report-\(id.uuidString)"
         }
     }
 }
@@ -109,16 +113,10 @@ struct ClientDetailView: View {
         return ClientSnapshot(overview: overview, sites: sites, statements: statements, pageLinks: links)
     }
 
-    /// Directions to a property: to its map location when it has one, otherwise to its address.
+    /// Directions to a property: to its map location when it has one, otherwise to its address, in the app picked
+    /// under Navigate with (NavigationHandoff.swift).
     private func directionsURL(_ site: Site) -> URL? {
-        if let lat = site.latitude, let lon = site.longitude {
-            return NavigationLinks.appleMaps(to: Coordinate(latitude: lat, longitude: lon), from: model.data.depot)
-        }
-        let address = site.address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !address.isEmpty else { return nil }
-        var parts = URLComponents(string: "https://maps.apple.com/")
-        parts?.queryItems = [URLQueryItem(name: "daddr", value: address), URLQueryItem(name: "dirflg", value: "d")]
-        return parts?.url
+        ClientsTabView.directions(to: site, from: model.data.depot)
     }
 
     var body: some View {
@@ -141,6 +139,7 @@ struct ClientDetailView: View {
                     if canEdit {
                         CardGroup(title: "Reviews") { ReviewAskButton(customerID: customerID) }
                         ClientTaxExemptCard(customerID: customerID)   // TaxCurrencySettingsView.swift: owner only
+                        ClientAutoEmailsCard(customerID: customerID)  // CustomerNoticeViews.swift: owner only, when an email is on
                         Button("Delete this client", role: .destructive) { confirmDelete = true }
                             .font(.callout).padding(.top, 4)
                     }
@@ -181,7 +180,7 @@ struct ClientDetailView: View {
         name = c.name
         phone = c.phone
         email = c.email
-        agreed = c.emailConsent && c.optedOutAt == nil
+        agreed = c.emailConsent && !c.emailStopped
         notes = c.notes
         loaded = true
     }
@@ -199,22 +198,30 @@ struct ClientDetailView: View {
                     if !contactLine.isEmpty {
                         Text(contactLine).font(.callout).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
                     }
+                    // Under the name, lined up with it, rather than on their own row under the avatar.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) { statusPills(c, snap) }
+                        VStack(alignment: .leading, spacing: 4) { statusPills(c, snap) }
+                    }
+                    .padding(.top, 2)
                 }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 6) {
-                StatusPill(text: c.isLead ? "Lead" : "Client", color: c.isLead ? .teal : .blue)
-                if c.optedOutAt != nil {
-                    StatusPill(text: "Stopped messages", color: .orange)
-                } else if c.emailConsent {
-                    StatusPill(text: "Agreed to messages", color: .green)
-                }
-                if snap.overview.isOverdue { StatusPill(text: "Overdue", color: .red) }
                 Spacer(minLength: 0)
             }
             quickActions(c, snap.sites)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func statusPills(_ c: Customer, _ snap: ClientSnapshot) -> some View {
+        StatusPill(text: c.isLead ? "Lead" : "Client", color: c.isLead ? .teal : .blue)
+        if c.optedOutAt != nil {
+            StatusPill(text: "Stopped messages", color: .orange)
+        } else if c.emailsStoppedAt != nil {
+            StatusPill(text: "Unsubscribed from emails", color: .orange)
+        } else if c.emailConsent {
+            StatusPill(text: "Agreed to messages", color: .green)
+        }
+        if snap.overview.isOverdue { StatusPill(text: "Overdue", color: .red) }
     }
 
     @ViewBuilder private func quickActions(_ c: Customer, _ sites: [Site]) -> some View {
@@ -390,6 +397,7 @@ struct ClientDetailView: View {
                     propertyPlace(site)
                     propertySeason(snap.statements[site.id])
                     propertyCrewNotes(site)
+                    PropertyDetailsSection(site: site, canEdit: canEdit, showMoney: showMoney)
                     propertyActions(site, link: snap.pageLinks[site.id])
                 }
             }
@@ -461,6 +469,16 @@ struct ClientDetailView: View {
     }
 
     @ViewBuilder private func propertyActions(_ site: Site, link: String?) -> some View {
+        // Proof of service for an insurer or a dispute, as one PDF (ClaimPacketViews.swift).
+        if model.data.visitLog.entries.contains(where: { $0.record.siteID == site.id }) {
+            RowDivider()
+            SecondaryActionButton(title: "Claim packet (PDF)", icon: "doc.richtext") { sheet = .claimPacket(site.id) }
+        }
+        // Season history with billed and collected (OpsReportsViews.swift), for people who see money.
+        if model.data.allows(.revenue) {
+            if !model.data.visitLog.entries.contains(where: { $0.record.siteID == site.id }) { RowDivider() }
+            SecondaryActionButton(title: "Property report", icon: "chart.bar.doc.horizontal") { sheet = .propertyReport(site.id) }
+        }
         if canEdit {
             RowDivider()
             SecondaryActionButton(title: site.instructions.isEmpty ? "Add gate code or change address" : "Change address or instructions", icon: "pencil") {
@@ -556,6 +574,7 @@ struct ClientDetailView: View {
 
     private func messagesText(_ c: Customer) -> String {
         if c.optedOutAt != nil { return "Asked to stop" }
+        if c.emailsStoppedAt != nil { return "Unsubscribed from emails" }
         return c.emailConsent ? "Agreed to emails" : "Has not agreed"
     }
 
@@ -565,7 +584,7 @@ struct ClientDetailView: View {
             RowDivider()
             FactRow(label: "Email", value: c.email.isEmpty ? "None" : c.email)
             RowDivider()
-            FactRow(label: "Messages", value: messagesText(c), valueColor: c.optedOutAt != nil ? Color.orange : Color.primary)
+            FactRow(label: "Messages", value: messagesText(c), valueColor: c.emailStopped ? Color.orange : Color.primary)
             if canEdit {
                 SecondaryActionButton(title: editingContact ? "Close without saving" : "Edit contact", icon: editingContact ? "chevron.up" : "pencil") {
                     if !editingContact {
@@ -573,7 +592,7 @@ struct ClientDetailView: View {
                         name = c.name
                         phone = c.phone
                         email = c.email
-                        agreed = c.emailConsent && c.optedOutAt == nil
+                        agreed = c.emailConsent && !c.emailStopped
                         note = nil
                     }
                     editingContact.toggle()
@@ -595,9 +614,12 @@ struct ClientDetailView: View {
             .font(.footnote).foregroundStyle(.secondary)
         RowDivider()
         Toggle("Agreed to storm and invoice emails", isOn: $agreed)
-            .disabled(!ContactValidation.isValidEmail(email.trimmingCharacters(in: .whitespacesAndNewlines)) || c.optedOutAt != nil)
+            .disabled(!ContactValidation.isValidEmail(email.trimmingCharacters(in: .whitespacesAndNewlines)) || c.emailStopped)
         if c.optedOutAt != nil {
             Label("This client asked to stop messages.", systemImage: "hand.raised.fill").foregroundStyle(.orange)
+        } else if let when = c.emailsStoppedAt {
+            Label("Unsubscribed from emails \(when.formatted(date: .abbreviated, time: .omitted)). Their client page stays open. Only they can resubscribe, from the link in any of your emails.", systemImage: "envelope.badge.shield.half.filled")
+                .font(.footnote).foregroundStyle(.orange)
         } else if c.emailConsent, let when = c.consentRecordedAt {
             Text("Agreed \(when.formatted(date: .abbreviated, time: .omitted)). \(c.consentSource)").font(.footnote).foregroundStyle(.secondary)
         }
@@ -623,7 +645,7 @@ struct ClientDetailView: View {
         let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
         let emailChanged = trimmedEmail != (customer?.email ?? "")
         let wasConsenting = customer?.emailConsent ?? false
-        let optedOut = customer?.optedOutAt != nil
+        let optedOut = customer?.emailStopped ?? false
         let wantsConsent = agreed && ContactValidation.isValidEmail(trimmedEmail) && !optedOut
         // Consent was given for a particular address, so a new address needs a fresh yes.
         let keepConsent = wantsConsent && !(emailChanged && wasConsenting)
@@ -632,7 +654,7 @@ struct ClientDetailView: View {
             data.customers[i].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             data.customers[i].phone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
             data.customers[i].email = trimmedEmail
-            guard !optedOut else { return }                       // a client who asked to stop is never changed here
+            guard !optedOut else { return }                       // a client who asked to stop (or unsubscribed) is never changed here
             if keepConsent != wasConsenting {
                 try data.recordConsent(customerID: customerID, email: keepConsent, sms: false,
                                        source: keepConsent ? "Owner confirmed the client agreed" : ((emailChanged && wasConsenting) ? "The email address changed, so consent was cleared" : "Owner turned messages off"), now: Date())
@@ -664,6 +686,14 @@ struct ClientDetailView: View {
             }
         case .property(let site):
             PropertyEditorSheet(customerID: customerID, site: site) { message in propertyNote = message }
+        case .claimPacket(let siteID):
+            if model.canUse(.claimPacket) {
+                ClaimPacketSheet(siteIDs: (snapshot?.sites ?? model.data.sites.filter { $0.customerID == customerID }).map(\.id), startSiteID: siteID)
+            } else {
+                PlanUpsellSheet(feature: .claimPacket)        // phase 9: Solo and Crew
+            }
+        case .propertyReport(let siteID):
+            if model.canUse(.opsReports) { OpsPropertyReportView(siteID: siteID, showsClose: true) } else { PlanUpsellSheet(feature: .opsReports) }
         case .photo(let index):
             ClientPhotoViewer(photos: Array((snapshot?.overview.photos ?? []).prefix(Self.photosShown)), index: index)
         }

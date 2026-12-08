@@ -24,6 +24,15 @@ enum ScreenshotMode {
         #endif
     }
 
+    /// `-uiOptimize YES` with a route picture: the "Optimizing route" card stays up (RoutePlannerView.swift).
+    static var showOptimizing: Bool {
+        #if DEBUG
+        return shot != nil && UserDefaults.standard.bool(forKey: "uiOptimize")
+        #else
+        return false
+        #endif
+    }
+
     /// The route planner's panel height for the route pictures: mostly map, the usual half, or the full stop list.
     static var routeDetent: PresentationDetent {
         switch shot {
@@ -46,7 +55,7 @@ enum ScreenshotMode {
         ]
         for (i, h) in homes.enumerated() {
             let c = Customer(name: h.0, phone: AppData.samplePhone)
-            let s = Site(customerID: c.id, address: h.1, latitude: AppData.sampleYard.latitude + h.2,
+            let s = Site(customerID: c.id, address: "\(h.1), Minneapolis, MN", latitude: AppData.sampleYard.latitude + h.2,
                          longitude: AppData.sampleYard.longitude + h.3, priority: 3, triggerInches: 2)
             d.customers.append(c)
             d.sites.append(s)
@@ -67,6 +76,10 @@ enum ScreenshotMode {
         guard let first = d.orderedPlannerStops(on: today).first,
               let siteID = d.jobs.first(where: { $0.id == first.id })?.siteID else { return }
         try? d.setSiteInstructions(siteID: siteID, instructions: "Gate code 4411. Pile snow left of the garage, not on the lawn.")
+        if let i = d.sites.firstIndex(where: { $0.id == siteID }) {   // the field log's services and spread rate (FieldFlowViews.swift)
+            d.sites[i].services = ["Plow driveway", "Shovel walks", "Salt walks and steps"].map { PropertyServiceItem(name: $0) }
+            d.sites[i].saltAreaSqFt = 2_500
+        }
         d.visitLog.append(VisitRecord(siteID: siteID, crewMemberName: "Sam", stormID: "Sample storm", arrival: today.addingTimeInterval(-3 * 86_400),
                                       note: "Dog in the back yard. Close the side gate."))
     }
@@ -88,7 +101,7 @@ enum ScreenshotMode {
     }
 
     /// Screens shown on their own, outside the main shell.
-    static let standalone: Set<String> = ["welcome", "onboarding", "clientDetail", "invoices", "quickInvoice", "jobEditor", "jobDetail", "invoiceDetail", "stormStart", "addMember", "paywall", "timeClockPin", "memberPin", "timesheetEdit", "reports", "transactions", "customers", "broadcast", "taxCurrency"]
+    static let standalone: Set<String> = ["welcome", "onboarding", "clientDetail", "invoices", "quickInvoice", "jobEditor", "jobDetail", "invoiceDetail", "stormStart", "addMember", "paywall", "timeClockPin", "crewClockIn", "memberPin", "timesheetEdit", "reports", "transactions", "customers", "broadcast", "taxCurrency", "propertyDetails", "stormFromRoutes", "stormBoard", "stormRouteStops", "crewMap", "quoteEditor", "stormBatch", "stripeSettings", "proofWeather", "claimPacket", "claimPacketPDF", "noticeSettings", "reportQueue", "subMyPay", "subPay", "timesheetApproval", "timesheetPDF", "bulkImportMap", "bulkImportCheck", "stormReports", "propertyReport", "quickBooks", "planLocked", "planSeatLimit", "planClientLimit", "planSettings", "planReadOnly"]
 
     @MainActor static func prepare(_ model: AppModel) {
         guard let shot else { return }
@@ -124,6 +137,7 @@ enum ScreenshotMode {
         if shot.hasPrefix("drive") { addDriveNotes(&d, today: today) }
         if shot == "savedRoutes" || shot == "aiRoute" { addRouteDay(&d, today: today, at: at) }   // SavedRoutesViews.swift
         if shot == "savedRoutes" { addSavedRouteSamples(&d) }
+        if Self.stormDispatchShots.contains(shot) { addStormDispatchSamples(&d, today: today) }   // StormDispatchViews.swift
         _ = try? d.addJob(title: "Order more salt", start: at(0, 15), isTask: true, now: Date())
         let prices = d.priceList
         for (i, c) in d.customers.prefix(3).enumerated() where !prices.isEmpty {
@@ -135,6 +149,11 @@ enum ScreenshotMode {
             }
         }
         if shot == "invoices" { addInvoiceSamples(&d, prices: prices) }
+        if shot == "quotes" || shot == "quoteEditor" { addAgreementQuoteSample(&d) }   // AgreementViews.swift
+        if shot == "stormBatch" { addStormBatchSamples(&d) }
+        if shot == "stripeSettings" { addCardPaymentSample(&d) }
+        if Self.claimShots.contains(shot) { addAgreementQuoteSample(&d); addClaimSamples(&d) }   // ScreenshotMode+Claim.swift
+        if CustomerNoticeSamples.shots.contains(shot) { CustomerNoticeSamples.add(&d) }            // CustomerNoticeViews.swift
         if shot == "weather" {
             // Four big lots with deeper triggers, so the snowfall card shows some sites still under theirs.
             let lots: [(String, String)] = [("Northgate Mall", "2400 Northgate Dr"), ("St. Mary's Church", "55 Chapel Rd"),
@@ -146,11 +165,13 @@ enum ScreenshotMode {
                                     longitude: AppData.sampleYard.longitude + 0.05, priority: 2, triggerInches: 6))
             }
         }
-        if shot.hasPrefix("timeClock") || shot == "memberPin" || shot == "timesheetEdit" { addClockTeam(&d) }
+        if shot.hasPrefix("timeClock") || shot == "memberPin" || shot == "timesheetEdit" || shot == "crewClockIn" { addClockTeam(&d) }
+        if shot == "crewClockIn" { addCrewLead(&d) }
         if shot == "timesheetEdit" { addEditedShift(&d, today: today) }
         if shot == "reports" { ReportsSample.add(to: &d, now: Date()) }   // ReportsSnapshot.swift: fifteen months of made-up numbers
         if shot == "customers" || shot == "broadcast" || shot == "clients" { addBlastSamples(&d) }   // ClientsPage.swift
         if shot == "transactions" { addLedgerSamples(&d, at: at) }   // TransactionsView.swift
+        if shot == "clientDetail" || shot == "propertyDetails" { addPropertyDetailsSample(&d) }   // PropertyDetailsViews.swift
         if shot == "taxCurrency", let mn = TaxSuggestion.suggest(country: "US", region: "MN") {   // TaxCurrencySettingsView.swift
             var t = TaxSettings(taxID: "MN Tax ID 1234567")
             t.adopt(mn, force: true)
@@ -159,9 +180,12 @@ enum ScreenshotMode {
             d.profile.currencySettings = CurrencySettings(code: "USD", source: .suggested)
         }
         model.data = d
-        if shot == "weather" { model.useSampleWeather() }   // AppModel+Weather.swift: a storm day, never fetched
+        if shot == "weather" || shot == "stormFromRoutes" { model.useSampleWeather() }   // AppModel+Weather.swift: a storm day, never fetched
         if shot == "notifications" || shot == "notificationSettings" { addNotificationSamples(model) }   // ActivityNotifier.swift
         if shot == "aiRoute" { addAssistantRouteSample(model) }   // SavedRoutesViews.swift
+        if phase7Shots.contains(shot) { addPhase7Samples(model) }   // ScreenshotMode+Phase7.swift
+        if phase8Shots.contains(shot) { addPhase8Samples(model) }   // ScreenshotMode+Phase8.swift
+        if phase9Shots.contains(shot) { addPhase9Samples(model) }   // ScreenshotMode+Phase9.swift
         if shot == "assistant" {
             model.screenshotAssistantReady = true
             model.assistantLines = [
@@ -170,6 +194,96 @@ enum ScreenshotMode {
                 AssistantLine(kind: .user, text: "Invoice Pat Miller for a driveway push"),
                 AssistantLine(kind: .assistant, text: "Done. I made a draft invoice for Pat Miller: Driveway push, $45.00. Tap it in Invoices to send.", actions: ["Created invoice INV-0004 for Pat Miller"]),
             ]
+        }
+    }
+
+    static let stormDispatchShots: Set<String> = ["stormFromRoutes", "stormBoard", "stormRouteStops", "crewMap", "stormBatch"]
+
+    /// The quote editor's picture: a seasonal agreement with per-push overage, salt by the pound, an optional roof rake,
+    /// a 25% deposit and three installments, for the first client.
+    @MainActor static func addAgreementQuoteSample(_ d: inout AppData) {
+        guard let c = d.customers.first else { return }
+        var a = AgreementTerms(lines: [
+            AgreementLine(kind: .seasonal, title: "Seasonal driveway and walks", amount: Money(dollars: 1150)),
+            AgreementLine(kind: .perPush, title: "Pushes after the first 12", amount: Money(dollars: 65), includedPushes: 12),
+            AgreementLine(kind: .materials, title: "Ice melt on walks", amount: Money(cents: 45), materialType: .iceMelt, materialUnit: .pounds),
+            AgreementLine(kind: .extra, title: "Roof raking", amount: Money(dollars: 175), isOptional: true, isSelected: false),
+        ], secondPass: .percent(50), triggerInches: 2, seasonalCap: Money(dollars: 2400), deposit: .percent(25), installmentCount: 3,
+           firstInstallmentDue: Calendar.current.date(byAdding: .month, value: 1, to: Date()))
+        a.rebuildSchedule(start: Date())
+        var q = Quote(number: "Q-0012", customerID: c.id, address: d.sites.first { $0.customerID == c.id }?.address ?? "14 Elm Ave, Minneapolis, MN",
+                      season: AppModel.currentSeason(), terms: a.primaryTerms, createdAt: Date().addingTimeInterval(-86_400), validDays: 30)
+        q.setAgreement(a)
+        q.markSent(at: Date().addingTimeInterval(-86_400))
+        d.quotes.append(q)
+    }
+
+    /// The storm batch picture: agreements on the board's first route, with a second pass, one under the trigger,
+    /// a capped one and a visit missing its after photo.
+    @MainActor static func addStormBatchSamples(_ d: inout AppData) {
+        guard let run = d.activeStormRun, let route = run.routes?.first else { return }
+        for (i, siteID) in route.siteIDs.prefix(8).enumerated() {
+            var lines = [AgreementLine(kind: .perPush, title: "Driveway plowing", amount: Money(dollars: 55 + 5 * (i % 3)))]
+            if i % 3 == 1 { lines.append(AgreementLine(kind: .materials, title: "Salt", amount: Money(cents: 35), materialType: .rockSalt, materialUnit: .pounds)) }
+            let a = AgreementTerms(lines: lines, secondPass: i == 2 ? .percent(50) : .extraPush, triggerInches: i == 4 ? 6 : 2,
+                                   seasonalCap: i == 6 ? Money(dollars: 40) : nil)
+            d.contracts.append(SnowContract(siteID: siteID, season: AppModel.currentSeason(), terms: a.primaryTerms, agreement: a))
+            if let ci = d.sites.first(where: { $0.id == siteID }).flatMap({ s in d.customers.firstIndex { $0.id == s.customerID } }) {
+                d.customers[ci].email = "client\(i + 1)@example.com"
+                d.customers[ci].emailConsent = true
+            }
+        }
+        if route.siteIDs.count > 2 {   // a return trip at the third property
+            let t = Date().addingTimeInterval(-20 * 60)
+            d.visitLog.append(VisitRecord(siteID: route.siteIDs[2], crewMemberName: "Dana Reyes", stormID: run.stormName, arrival: t.addingTimeInterval(-5 * 60),
+                                          departure: t, snowDepthInches: 5))
+        }
+    }
+
+    /// The card payments picture: Stripe connected, a 2.9% credit card fee in Minnesota, automatic payments on.
+    static func addCardPaymentSample(_ d: inout AppData) {
+        d.onlinePayments.accountID = "acct_sample"
+        d.onlinePayments.chargesEnabled = true
+        d.onlinePayments.enabled = true
+        d.onlinePayments.passCardFee = true
+        d.onlinePayments.businessState = "MN"
+        d.onlinePayments.autopayEnabled = true
+    }
+
+    /// Storm dispatch pictures (StormDispatchViews.swift, CrewMapView.swift): the saved routes with their crews, and for
+    /// the board a storm made from them an hour and a half ago, sent to the crews, with stops done, one skipped and one
+    /// being worked on.
+    static func addStormDispatchSamples(_ d: inout AppData, today: Date) {
+        addRouteDay(&d, today: today, at: { day, hour, minute in
+            Calendar.current.date(byAdding: .minute, value: hour * 60 + minute, to: Calendar.current.date(byAdding: .day, value: day, to: today) ?? today) ?? today
+        })
+        addSavedRouteSamples(&d)
+        d.team.append(TeamMember(name: "Lee Park", role: .crewLead, status: .active, createdAt: Date(), joinedAt: Date()))
+        guard shot == "stormBoard" || shot == "stormRouteStops" || shot == "stormBatch" else { return }
+        let started = Date().addingTimeInterval(-95 * 60)
+        let routes = d.savedRoutes.filter { $0.serviceFilter == .snow }.map(StormRouteDraft.init)
+        let forecast = StormDispatchForecast.make(report: WeatherReport.sampleWinterStorm(now: started), now: started)
+        guard let run = try? d.startStormFromRoutes(baseName: "Jan 3", expectedInches: 5, routes: routes, forecast: forecast, dispatch: true,
+                                                    dispatcherName: "Jordan Lee", now: started),
+              let plans = run.routes, let crew1 = plans.first else { return }
+        // Crew 1: seven done, one skipped, Dana at the next one.
+        for (i, site) in crew1.siteIDs.prefix(8).enumerated() {
+            let left = started.addingTimeInterval(Double(i + 1) * 10 * 60)
+            let status: VisitStatus = i == 5 ? .skipped(reason: "Car blocking the driveway") : .completed
+            d.visitLog.append(VisitRecord(siteID: site, crewMemberName: "Dana Reyes", stormID: run.stormName, arrival: left.addingTimeInterval(-6 * 60),
+                                          departure: left, status: status, snowDepthInches: 5))
+        }
+        if crew1.siteIDs.count > 8, let dana = d.team.first(where: { $0.name == "Dana Reyes" }) {
+            d.claimStormStop(runID: run.id, routeID: crew1.id, siteID: crew1.siteIDs[8], memberID: dana.id, name: dana.name,
+                             status: .claimed, now: Date().addingTimeInterval(-4 * 60))
+        }
+        // The commercial route: Sam has done two.
+        if plans.count > 1 {
+            for (i, site) in plans[1].siteIDs.prefix(2).enumerated() {
+                let left = started.addingTimeInterval(Double(i + 1) * 25 * 60)
+                d.visitLog.append(VisitRecord(siteID: site, crewMemberName: "Sam Ortiz", stormID: run.stormName, arrival: left.addingTimeInterval(-15 * 60),
+                                              departure: left, snowDepthInches: 5))
+            }
         }
     }
 
@@ -210,6 +324,18 @@ enum ScreenshotMode {
         try? d.clockIn(member: "Sam Ortiz", siteID: d.sites.first?.id, now: Date().addingTimeInterval(-95 * 60))
     }
 
+    /// Crewmate clock-in (CrewClock.swift): the owner on the clock with Lee riding along, Dana ready to add.
+    static func addCrewLead(_ d: inout AppData) {
+        let owner = d.account?.displayName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lead = owner.isEmpty ? "Jordan Lee" : owner
+        UserDefaults.standard.set(lead, forKey: "crewMemberName")
+        let start = Date().addingTimeInterval(-70 * 60)
+        try? d.clockIn(member: lead, siteID: d.sites.first?.id, now: start)
+        if let lee = d.team.first(where: { $0.name == "Lee Park" }) {
+            try? d.clockInCrewmate(lee.id, lead: lead, leadMemberID: nil, siteID: d.sites.first?.id, now: start)
+        }
+    }
+
     /// A week of money in and out for the Transactions picture: part payments, expenses and two shifts of crew pay.
     static func addLedgerSamples(_ d: inout AppData, at: (Int, Int, Int) -> Date) {
         let methods: [PaymentMethod] = [.card, .cash, .bankTransfer]
@@ -244,7 +370,7 @@ enum ScreenshotMode {
         switch shot {
         case "timesheetEdit":
             if let e = model.data.timeEntries.first(where: { $0.isEdited }) { TimeEntryEditSheet(target: .edit(e.id)) }
-        case "timeClockPin": TimeClockView()
+        case "timeClockPin", "crewClockIn": TimeClockView()
         case "memberPin":
             if let m = model.data.team.first { NavigationStack { MemberDetailView(memberID: m.id).pageBackground() } }
         case "clientDetail":
@@ -259,11 +385,32 @@ enum ScreenshotMode {
             if let inv = model.data.invoices.last { InvoiceDetailSheet(number: inv.number) }
         case "stormStart": StartStormSheet()
         case "addMember": AddMemberSheet()
-        case "paywall": PaywallGate()
+        case "paywall", "planLocked", "planSeatLimit", "planClientLimit", "planSettings", "planReadOnly": phase9View(model)   // ScreenshotMode+Phase9.swift
         case "taxCurrency": NavigationStack { TaxCurrencySettingsView().pageBackground() }
         case "reports": NavigationStack { ReportsView().environment(\.embeddedInStack, true) }
         case "customers": ClientsTabView()
         case "broadcast": blastSheet(model)
+        case "stormFromRoutes": StormFromRoutesSheet()
+        case "stormBoard": StormBoardView()
+        case "stormRouteStops":
+            if let route = model.data.activeStormRoutes.first { StormRouteStopsSheet(routeID: route.id) }
+        case "crewMap": CrewMapView()
+        case "quoteEditor":
+            if let q = model.data.quotes.last { AgreementQuoteEditor(quoteID: q.id) }
+        case "stormBatch":
+            if let run = model.data.activeStormRun { StormBatchReviewSheet(stormName: run.stormName) }
+        case "stripeSettings": NavigationStack { AppPage(title: "Settings", icon: "gearshape.fill") { StripeSettingsCard() }.pageBackground() }
+        case "proofWeather": ProofView()
+        case "noticeSettings": NavigationStack { CustomerNoticeSettingsView() }
+        case "reportQueue": NavigationStack { ServiceReportQueueView() }
+        case "claimPacket": ClaimPacketSheet(siteIDs: model.data.sites.map(\.id), startSiteID: model.data.sites.first?.id)
+        case "claimPacketPDF": ClaimPacketPagePreview(page: pdfPage)
+        case "subMyPay", "subPay", "timesheetApproval", "timesheetPDF": phase7View(model)   // ScreenshotMode+Phase7.swift
+        case "bulkImportMap", "bulkImportCheck", "stormReports", "propertyReport", "quickBooks": phase8View(model)   // ScreenshotMode+Phase8.swift
+        case "propertyDetails":
+            if let c = model.data.customers.first, let site = model.data.sites.first(where: { $0.customerID == c.id }) {
+                PropertyDetailsSheet(siteID: site.id, showMoney: true)
+            }
         default: EmptyView()
         }
     }

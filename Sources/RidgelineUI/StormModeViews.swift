@@ -12,8 +12,11 @@ struct StormModeSection: View {
     var openRoute: (() -> Void)?
 
     @State private var showStart = false
+    @State private var showFromRoutes = false
     @State private var showFinish = false
     @State private var showRoute = false
+    @State private var showBoard = false
+    @State private var drive: DriveRequest?
 
     private var d: AppData { model.data }
     private var doesSnow: Bool {
@@ -22,22 +25,39 @@ struct StormModeSection: View {
     }
     private var canStart: Bool { d.can(.editJobs) && !d.sites.isEmpty && (!onHome || doesSnow) }
     private var canSeeProgress: Bool { d.can(.editJobs) || d.can(.logVisits) || d.can(.viewAllJobs) }
+    /// The live board (StormDispatchViews.swift): the owner, office and dispatchers.
+    private var canSeeBoard: Bool { d.allows(.stormBoard) }
+    private var hasStormRoutes: Bool { !d.visibleSavedRoutes.filter { $0.serviceFilter != .landscaping }.isEmpty }
 
     var body: some View {
         VStack(spacing: 16) {
             if let run = d.activeStormRun {
+                // A route sent to this person (StormDispatchViews.swift): ready to start in Drive mode.
+                ForEach(d.stormRoutesDispatchedToMe) { route in
+                    StormCrewRouteCard(run: run, route: route) { drive = $0 }
+                }
                 if canSeeProgress {
                     StormInProgressCard(run: run,
                                         onRoute: { if let openRoute { openRoute() } else { showRoute = true } },
-                                        onFinish: { showFinish = true })
+                                        onFinish: { showFinish = true },
+                                        onBoard: canSeeBoard ? { showBoard = true } : nil)
                 }
             } else if canStart {
-                StormStartCard(onHome: onHome) { showStart = true }
+                StormStartCard(onHome: onHome, onFromRoutes: hasStormRoutes ? { showFromRoutes = true } : nil) { showStart = true }
             }
         }
         .sheet(isPresented: $showStart) { StartStormSheet() }
+        // Storm dispatch is Crew (phase 9): on other plans the buttons stay and open the upsell card. A storm started by
+        // hand ("Pick sites instead"), its progress and Finish storm work on every plan.
+        .sheet(isPresented: $showFromRoutes) {
+            if model.canUse(.stormDispatch) { StormFromRoutesSheet() } else { PlanUpsellSheet(feature: .stormDispatch, title: "Start from routes") }
+        }
         .sheet(isPresented: $showFinish) { FinishStormSheet() }
+        .sheet(isPresented: $showBoard) {
+            if model.canUse(.stormDispatch) { StormBoardView() } else { PlanUpsellSheet(feature: .stormDispatch, title: "Live board") }
+        }
         .routePlannerCover(isPresented: $showRoute)   // RoutePlannerView.swift
+        .driveModeCover(item: $drive, onDismiss: { model.pickUpStormRouteChanges() })   // DriveModeView.swift
     }
 }
 
@@ -45,6 +65,8 @@ struct StormModeSection: View {
 private struct StormStartCard: View {
     @Environment(AppModel.self) private var model
     let onHome: Bool
+    /// Start from saved routes, when there are any (StormDispatchViews.swift).
+    var onFromRoutes: (() -> Void)?
     let start: () -> Void
     @State private var triedForecast = false
 
@@ -66,15 +88,30 @@ private struct StormStartCard: View {
                         IconTile(icon: "cloud.snow.fill", tint: .blue, size: 44)
                         Text(forecastLine).font(.callout)
                     }
-                    PrimaryActionButton(title: "Start a storm", icon: "snowflake") { start() }
+                    if let onFromRoutes {
+                        PrimaryActionButton(title: "Start from routes", icon: "point.topleft.down.to.point.bottomright.curvepath") { onFromRoutes() }
+                        SecondaryActionButton(title: "Pick sites instead", icon: "snowflake") { start() }
+                    } else {
+                        PrimaryActionButton(title: "Start a storm", icon: "snowflake") { start() }
+                    }
                 }
             } else {
                 Card(padding: 14) {
-                    Button(action: start) {
-                        CardLinkRow(icon: "cloud.snow", tint: .blue, title: "Start a storm",
-                                    detail: "Snowing? Pick the sites and add today's jobs in one tap.")
+                    VStack(spacing: 14) {
+                        if let onFromRoutes {
+                            Button(action: onFromRoutes) {
+                                CardLinkRow(icon: "point.topleft.down.to.point.bottomright.curvepath", tint: .blue, title: "Start a storm from routes",
+                                            detail: "Your saved routes, each with its crew, sent to their phones in one tap.")
+                            }
+                            .buttonStyle(.plain)
+                            RowDivider()
+                        }
+                        Button(action: start) {
+                            CardLinkRow(icon: "cloud.snow", tint: .blue, title: onFromRoutes == nil ? "Start a storm" : "Start a storm from sites",
+                                        detail: "Snowing? Pick the sites and add today's jobs in one tap.")
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -93,8 +130,10 @@ private struct StormInProgressCard: View {
     let run: StormRun
     let onRoute: () -> Void
     let onFinish: () -> Void
+    /// Opens the live board (StormDispatchViews.swift). Nil for people who may not see it.
+    var onBoard: (() -> Void)?
 
-    private var canFinish: Bool { model.data.can(.editJobs) && model.data.can(.viewRevenue) }
+    private var canFinish: Bool { model.data.allows(.stormFinish) }
 
     var body: some View {
         let p = StormMode.progress(run: run, data: model.data)
@@ -110,7 +149,12 @@ private struct StormInProgressCard: View {
             }
             ProgressView(value: Double(p.done + p.skipped), total: Double(max(p.total, 1)))
                 .accessibilityLabel("Storm progress, \(p.text)")
-            PrimaryActionButton(title: "Open route", icon: "map") { onRoute() }
+            if let onBoard {
+                PrimaryActionButton(title: "Live board", icon: "rectangle.grid.1x2") { onBoard() }
+                SecondaryActionButton(title: "Open route", icon: "map") { onRoute() }
+            } else if model.data.stormRoutesDispatchedToMe.isEmpty {
+                PrimaryActionButton(title: "Open route", icon: "map") { onRoute() }
+            }
             if canFinish {
                 SecondaryActionButton(title: "Finish storm", icon: "flag.checkered") { onFinish() }
             }
@@ -253,8 +297,9 @@ struct FinishStormSheet: View {
     @State private var preview: StormFinishResult?
     @State private var finished: StormFinishResult?
     @State private var showInvoices = false
+    @State private var batchStorm: String?
 
-    private var canFinish: Bool { model.data.can(.editJobs) && model.data.can(.viewRevenue) }
+    private var canFinish: Bool { model.data.allows(.stormFinish) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -267,7 +312,7 @@ struct FinishStormSheet: View {
             AppPage(clearTabBar: false) {
                 if let r = finished ?? preview {
                     summaryCard(r.summary)
-                    if model.data.can(.viewRevenue) { billingCard(r.invoices, done: finished != nil) }
+                    if model.data.allows(.stormBilling) { billingCard(r.invoices, done: finished != nil) }
                     let count = r.invoices.created.count
                     let plural = count == 1 ? "" : "s"
                     if finished == nil {
@@ -277,8 +322,10 @@ struct FinishStormSheet: View {
                             Text("Ask the owner to finish the storm.").font(.footnote).foregroundStyle(.secondary)
                         }
                     } else {
-                        if count > 0 {
-                            PrimaryActionButton(title: "Review \(count) draft invoice\(plural)", icon: "doc.text") { showInvoices = true }
+                        if count > 0 || !r.invoices.alreadyInvoiced.isEmpty {
+                            // One list for the whole storm with what to check, then Send all (AgreementViews.swift).
+                            PrimaryActionButton(title: "Review and send \(count) invoice\(plural)", icon: "doc.text") { batchStorm = r.summary.stormName }
+                            SecondaryActionButton(title: "Open invoices", icon: "list.bullet") { showInvoices = true }
                         }
                         SecondaryActionButton(title: "Done", icon: "checkmark") { dismiss() }
                     }
@@ -291,6 +338,9 @@ struct FinishStormSheet: View {
         .background(Look.sheet.ignoresSafeArea())
         .onAppear { if preview == nil && finished == nil { preview = model.data.previewFinishStorm(now: Date()) } }
         .sheet(isPresented: $showInvoices) { DraftInvoicesSheet() }
+        .sheet(item: Binding(get: { batchStorm.map { StormBatchOpenInvoice(number: $0) } }, set: { batchStorm = $0?.number })) {
+            StormBatchReviewSheet(stormName: $0.number)
+        }
     }
 
     private func inchesText(_ value: Double) -> String { String(format: "%.1f in", value) }

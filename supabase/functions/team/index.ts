@@ -8,7 +8,10 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const ROLES = ["manager", "dispatcher", "crewLead", "crewMember", "office"] as const;
+const ROLES = ["manager", "dispatcher", "crewLead", "crewMember", "office", "subcontractor"] as const;
+// A subcontractor (an outside company) can only ever log visits and use the time clock (0007_subcontractors.sql caps
+// them the same way); anything else asked for them is dropped.
+const SUBCONTRACTOR_PERMISSIONS = ["logVisits", "useTimeClock"];
 const PERMISSIONS = [
   "viewAllJobs", "editJobs", "logVisits", "useTimeClock", "viewClients", "editClients", "viewRequests",
   "answerRequests", "viewQuotes", "editQuotes", "viewRevenue", "viewTeam", "manageTeam", "manageSettings",
@@ -102,6 +105,10 @@ function permissions(body: Record<string, unknown>): string[] {
   return PERMISSIONS.filter((p) => v.includes(p)); // de-duplicated, canonical order
 }
 
+function capForRole(r: string, perms: string[]): string[] {
+  return r === "subcontractor" ? perms.filter((p) => SUBCONTRACTOR_PERMISSIONS.includes(p)) : perms;
+}
+
 function bool(body: Record<string, unknown>, key: string): boolean {
   const v = body[key];
   if (typeof v !== "boolean") throw new HttpError(400, `Please say whether the login is ${key} (true or false).`);
@@ -169,7 +176,7 @@ async function create(body: Record<string, unknown>, businessId: string, caller:
   const name = username(body);
   const pw = password(body);
   const r = role(body);
-  const perms = permissions(body);
+  const perms = capForRole(r, permissions(body));
   requireSubset(perms, caller);
 
   const { data: taken } = await admin.from("members").select("user_id").eq("username", name).maybeSingle();
@@ -225,7 +232,7 @@ async function setAccess(
 ) {
   const name = username(body);
   const r = role(body);
-  const perms = permissions(body);
+  const perms = capForRole(r, permissions(body));
   const disabled = bool(body, "disabled");
   const target = await findTarget(businessId, name);
   requireCanManage(target, caller, callerId);
@@ -250,14 +257,29 @@ async function remove(
   await admin.from("members").delete().eq("business_id", businessId).eq("user_id", target.user_id);
 }
 
+// Removes every file under "<prefix>/" in a bucket, sub-folders included ("<business>/<site>/<kind>/<file>").
+// Best effort: a missing bucket (migration 0004 not run) or a failed listing just stops.
+async function removeFolder(bucket: string, prefix: string, depth = 0): Promise<void> {
+  if (depth > 4) return;
+  for (let round = 0; round < 50; round++) {
+    const { data: entries, error } = await admin.storage.from(bucket).list(prefix, { limit: 1000 });
+    if (error || !entries || entries.length === 0) return;
+    const files = entries.filter((e) => e.id).map((e) => `${prefix}/${e.name}`);
+    const folders = entries.filter((e) => !e.id).map((e) => `${prefix}/${e.name}`);
+    if (files.length > 0) await admin.storage.from(bucket).remove(files);
+    for (const folder of folders) await removeFolder(bucket, folder, depth + 1);
+    if (entries.length < 1000) return;
+  }
+}
+
 async function deleteMe(callerId: string) {
   const { data: owned, error } = await admin.from("businesses").select("id").eq("owner_id", callerId);
   if (error) throw new HttpError(500, "Could not delete the account. Please try again.");
   for (const b of owned ?? []) {
     const { data: crew } = await admin.from("members").select("user_id").eq("business_id", b.id).neq("user_id", callerId);
     for (const m of crew ?? []) await admin.auth.admin.deleteUser(m.user_id);        // employee logins of this business
-    const { data: files } = await admin.storage.from("photos").list(b.id, { limit: 1000 });
-    if (files && files.length > 0) await admin.storage.from("photos").remove(files.map((f) => `${b.id}/${f.name}`));
+    await removeFolder("photos", b.id);                                               // photos and property documents
+    await removeFolder("documents", b.id);
     await admin.from("businesses").delete().eq("id", b.id);                           // records and members cascade
   }
   const { error: delErr } = await admin.auth.admin.deleteUser(callerId);

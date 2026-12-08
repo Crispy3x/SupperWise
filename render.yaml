@@ -53,5 +53,25 @@ services:
         value: https://ridgelineops.app
       - key: SUPPORT_EMAIL
         sync: false          # the address shown on /support and /privacy, where Fleet quote requests and in-app feedback go
+      - key: CRASH_DATA_FILE
+        value: /data/crashes.json   # the latest crash reports from the app (crash.mjs), kept 30 days
+      - key: CRASH_EMAIL_DAILY_CAP
+        value: "50"          # crash emails a day to SUPPORT_EMAIL; the same crash is emailed once a day
       - key: APP_STORE_URL
         sync: false          # leave empty until the app is live; then paste its App Store link
+      # Card payments with Stripe Connect (stripe.mjs). Off until both keys are set; see server/README.md, "Card payments".
+      - key: STRIPE_SECRET_KEY
+        sync: false          # your platform's secret key (sk_live_... or sk_test_...); never in the repository
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false          # the signing secret (whsec_...) of the webhook endpoint https://ridgelineops.app/v1/stripe/webhook
+      - key: STRIPE_CONNECT_CLIENT_ID
+        sync: false          # optional (ca_...); not needed for the account links the app uses
+      - key: STRIPE_APPLICATION_FEE_PERCENT
+        value: "0"           # the platform's cut of each card payment; 0 means none
+      # Client page service history and automatic customer emails (history.mjs, notices.mjs).
+      - key: NOTICE_KEY
+        generateValue: true  # encrypts the client email addresses kept for automatic emails; changing it only makes the app send them again
+      - key: PORTAL_PHOTO_MAX_MB
+        value: "700"         # visit photos and invoice PDFs on the disk (/data/portal-files), all businesses; keep under the disk size
+      - key: PORTAL_PHOTO_BUSINESS_MB
+        value: "150"         # one business's share; past it, its oldest photos are removed first

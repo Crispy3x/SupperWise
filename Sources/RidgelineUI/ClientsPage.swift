@@ -14,6 +14,8 @@ struct ClientsTabView: View {
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
     @State private var showNewClient = false
+    /// A locked plan feature that was tapped (phase 9): its upsell card.
+    @State private var planUpsell: Feature?
     @State private var showSeasonLinks = false
     @State private var blast: BlastRequest?
     @State private var showUpgrade = false
@@ -88,18 +90,31 @@ struct ClientsTabView: View {
                             }
                         }
                         if model.data.can(.editClients) && !selecting {
-                            Button { showSeasonLinks = true } label: {
+                            Button { if model.canUse(.clientPages) { showSeasonLinks = true } else { planUpsell = .clientPages } } label: {
                                 Card(padding: 12) {
                                     CardLinkRow(icon: "paperplane.fill", tint: .purple, title: "Send winter page links",
-                                                detail: "Each client's private page for the whole season")
+                                                detail: model.canUse(.clientPages) ? "Each client's private page for the whole season"
+                                                                                   : "Client pages come with \(Entitlements.requiredTier(for: .clientPages).displayName)")
                                 }
                             }
                             .buttonStyle(.plain)
-                            ContactsImportButton()      // iPhone and iPad only (ContactsImportView.swift)
-                            NavigationLink { CustomersView().environment(\.embeddedInStack, true).circleBack().pageBackground() } label: {
-                                Label("Import clients from a spreadsheet (CSV)", systemImage: "square.and.arrow.down").font(.callout)
+                            if model.canUse(.importClients) {
+                                ContactsImportButton()      // iPhone and iPad only (ContactsImportView.swift)
+                                NavigationLink { CustomersView().environment(\.embeddedInStack, true).circleBack().pageBackground() } label: {
+                                    Label("Import clients from a spreadsheet (CSV)", systemImage: "square.and.arrow.down").font(.callout)
+                                }
+                                .padding(.top, 6)
+                            } else {
+                                Button { planUpsell = .importClients } label: {
+                                    HStack(spacing: 8) {
+                                        Label("Import clients from a spreadsheet or contacts", systemImage: "square.and.arrow.down").font(.callout)
+                                        PlanLockPill(tier: Entitlements.requiredTier(for: .importClients))
+                                    }
+                                    .frame(minHeight: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 6)
                             }
-                            .padding(.top, 6)
                         }
                     }
                     .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 20)
@@ -114,6 +129,7 @@ struct ClientsTabView: View {
             .hideNavBar()
             .sheet(isPresented: $showNewClient) { AddCustomerSheet() }
             .sheet(isPresented: $showSeasonLinks) { SeasonLinksSheet() }
+            .sheet(item: $planUpsell) { PlanUpsellSheet(feature: $0) }
             .sheet(item: $blast) { request in ClientBlastSheet(customerIDs: request.customerIDs, audienceName: request.name) }
             .sheet(isPresented: $showUpgrade) { BlastUpgradeSheet() }
             .task { _ = await model.syncBlastOptOuts() }
@@ -132,6 +148,7 @@ struct ClientsTabView: View {
                          icon: "dollarsign.circle.fill", tint: s.owingCount == 0 ? .gray : .orange) { segment = .hasBalance }
             }
         }
+        .fixedSize(horizontal: false, vertical: true)   // equal heights, so a long amount drawn smaller does not sit lower
     }
 
     private func filterBar(_ rows: [ClientRow]) -> some View {
@@ -164,6 +181,7 @@ struct ClientsTabView: View {
             } label: {
                 Image(systemName: "arrow.up.arrow.down").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                     .frame(width: 38, height: 38).background(Look.pill, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Circle())
             }
             .accessibilityLabel("Sort, now by \(sort.title.lowercased())")
         }
@@ -179,7 +197,7 @@ struct ClientsTabView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 8) {
                                 Text("Email clients").font(.title3.weight(.semibold)).foregroundStyle(.primary)
-                                if locked { StatusPill(text: "Pro", color: .indigo) }
+                                if locked { PlanLockPill(tier: Entitlements.requiredTier(for: .clientBroadcasts)) }
                             }
                             Text("\(shown.filter(\.canEmail).count) of \(shown.count) shown can get email").font(.footnote).foregroundStyle(.secondary)
                         }
@@ -311,7 +329,7 @@ struct ClientsTabView: View {
 
     @ViewBuilder private func quickActions(_ row: ClientRow, site: Site?) -> some View {
         let digits = row.phone.filter { $0.isNumber || $0 == "+" }
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {   // each circle's 44pt tap area leaves the same 8pt gap the circles had
             if row.hasDialablePhone, let url = URL(string: "tel:\(digits)") { action("phone.fill", "Call \(row.name)", url) }
             if row.hasDialablePhone, let url = URL(string: "sms:\(digits)") { action("message.fill", "Text \(row.name)", url) }
             if row.hasValidEmail, let url = URL(string: "mailto:\(row.email)") { action("envelope.fill", "Email \(row.name)", url) }
@@ -323,21 +341,17 @@ struct ClientsTabView: View {
         Link(destination: url) {
             Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
                 .frame(width: 36, height: 36).background(tint.opacity(0.15), in: Circle())
+                .frame(width: 44, height: 44).contentShape(Circle())   // 44pt tap area, same 36pt circle
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
-    /// To the property's map location when it has one, otherwise to its address (as on the client's page).
-    static func directions(to site: Site, from depot: Coordinate?) -> URL? {
-        if let lat = site.latitude, let lon = site.longitude {
-            return NavigationLinks.appleMaps(to: Coordinate(latitude: lat, longitude: lon), from: depot)
-        }
-        let address = site.address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !address.isEmpty else { return nil }
-        var parts = URLComponents(string: "https://maps.apple.com/")
-        parts?.queryItems = [URLQueryItem(name: "daddr", value: address), URLQueryItem(name: "dirflg", value: "d")]
-        return parts?.url
+    /// To the property's map location when it has one, otherwise to its address (as on the client's page), in the
+    /// app picked under Navigate with (NavigationHandoff.swift).
+    @MainActor static func directions(to site: Site, from depot: Coordinate?) -> URL? {
+        let point = site.latitude.flatMap { lat in site.longitude.map { Coordinate(latitude: lat, longitude: $0) } }
+        return NavigationHandoff.url(coordinate: point, address: site.address, from: depot)
     }
 }
 

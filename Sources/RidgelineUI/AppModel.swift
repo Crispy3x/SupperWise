@@ -60,6 +60,8 @@ public final class AppModel {
     public var sharingLabel = "Truck 1"
     #if canImport(CoreLocation)
     public let truckSharer = LiveLocationSharer()
+    /// This phone's position for the owner's crew map while clocked in or on a route (CrewMapView.swift).
+    let crewLocator = CrewLocationReporter()
     #if canImport(StoreKit)
     let purchases = PurchaseStore()
     #endif
@@ -95,6 +97,12 @@ public final class AppModel {
     let store: FileStore?   // internal so AppModel+SavedCopies.swift can list the saved copies
     /// Where photos are kept, next to the data file. nil when there is no place to save (previews, tests).
     public let photoStorage: PhotoStorage?
+    /// The edit log (AppModel+Audit.swift): the audited records as of the last save, and the reason for the change
+    /// being saved now. Nil baseline: the next save starts a new baseline without logging (a restore, a reset).
+    @ObservationIgnored var auditBaseline: AuditSnapshot?
+    @ObservationIgnored var pendingAuditReason: String?
+    /// Photo and document uploads (AppModel+MediaUploads.swift): one runner at a time.
+    @ObservationIgnored var mediaUploadsRunning = false
 
     public init(store: FileStore? = AppModel.defaultStore(), photoStorage: PhotoStorage? = AppModel.defaultPhotoStorage()) {
         self.store = store
@@ -113,17 +121,21 @@ public final class AppModel {
         if data.portalLinks.count != before { save() }
         lastPortalRouteSignature = portalRouteSignature()   // what is on the route at launch is not a change
         #if canImport(StoreKit)
-        purchases.onEntitlement = { [weak self] tier in
-            guard let self, self.data.subscription.plan != tier else { return }
+        purchases.onEntitlement = { [weak self] tier, passEnds in
+            guard let self, self.data.subscription.plan != tier || self.data.subscription.seasonPassEnds != passEnds else { return }
             self.data.subscription.plan = tier
+            self.data.subscription.seasonPassEnds = passEnds
             self.save()
         }
         #endif
-        // The 14-day free trial starts on first launch, with every feature unlocked.
-        if data.subscription.trialStart == nil && data.subscription.plan == nil {
-            data.subscription = .startTrial(at: Date())
+        // The 14-day free trial starts on first launch, with every feature unlocked. A device that had a plan before it ever
+        // had a trial counts the trial as used, so a lapsed plan goes to Free rather than to a new trial.
+        if data.subscription.trialStart == nil {
+            let paidBefore = data.subscription.plan != nil || data.subscription.seasonPassEnds != nil
+            data.subscription.trialStart = paidBefore ? Date(timeIntervalSince1970: 0) : Date()
             save()
         }
+        auditBaseline = AuditSnapshot(data)                  // what was saved before this launch is not a change
     }
 
     nonisolated public static func defaultStore() -> FileStore? {
@@ -156,7 +168,10 @@ public final class AppModel {
         case AccountError.missingIdentifier: return "Apple did not return an account identifier."
         case AccountError.differentAccount: return "A different Apple account is already set up here. Delete the account and data first to switch."
         case TeamError.emptyName: return "Enter a name first."
-        case TeamError.limitReached(let limit): return "Your plan allows up to \(limit) employees. Switch someone off, or move up to the Max plan."
+        case TeamError.limitReached(let limit):
+            return limit == 0 ? "The Free plan is for the owner on their own. Everyone you have stays; Solo or Crew lets you switch people on and add more."
+                : "Your plan allows \(limit) team member\(limit == 1 ? "" : "s"). Everyone you have stays; switch someone off, or move up to Crew for no limit."
+        case let e as PlanLimitError: return e.message
         case TeamError.notFound: return "That person no longer exists."
         case LoginError.invalidEmail: return "Enter a valid email address."
         case LoginError.invalidUsername: return "Usernames use 3 to 32 letters, numbers, dots, dashes or underscores."
@@ -184,6 +199,7 @@ public final class AppModel {
             return
         }
         data.stampTaxOnNewInvoices()        // new invoices get the business's tax once (TaxAndCurrency.swift)
+        recordAuditTrail()                  // AppModel+Audit.swift: changes to invoices, quotes, clients, properties, storms
         Currency.current = data.currency
         do {
             try store?.save(data)
@@ -196,7 +212,10 @@ public final class AppModel {
     }
 
     public var subscriptionState: SubscriptionState { data.subscription.state(now: Date()) }
-    public func canUse(_ feature: Feature) -> Bool { data.subscription.canUse(feature, now: Date()) }
+    /// Whether the plan has the feature on this phone (PlanAccess.swift: team phones are never locked by the plan).
+    public func canUse(_ feature: Feature) -> Bool { data.planAllows(feature, now: Date()) }
+    /// Why one more client, property, saved route or team member cannot be added now; nil when it can.
+    public func planBlocks(_ kind: PlanLimitKind, count: Int = 1) -> PlanLimitError? { data.planBlocksAdding(kind, count: count, now: Date()) }
 
     public func customerName(for site: Site) -> String {
         data.customers.first { $0.id == site.customerID }?.name ?? "Unknown customer"
@@ -293,6 +312,7 @@ public final class AppModel {
         var restored = DataExport.preparedForDevice(result.data, current: data)   // signs everyone out; keeps this device's owner login
         restored.subscription = data.subscription          // a backup never changes this device's trial or plan
         data = restored
+        auditBaseline = nil                                // a restore is not an edit: the backup's own log comes with it
         save()
         var message = "Restored \(result.customerCount) customers, \(result.siteCount) sites, \(result.invoiceCount) invoices and \(result.visitCount) visits. Settings such as the yard location and drive-time source now come from the backup. Sign in again to keep going." + safetyNote
         if !result.visitLogVerified {
@@ -307,16 +327,17 @@ public final class AppModel {
     @discardableResult
     public func createInvoice(for contract: SnowContract) -> String {
         guard let site = data.sites.first(where: { $0.id == contract.siteID }) else { return "Site not found." }
-        let visits = data.visitLog.records(forSite: site.id).map { $0.asBillingVisit() }
-        let existing = data.invoices.filter { $0.siteID == site.id }
-        let next = InvoicePlanner.nextBilling(terms: contract.terms, visits: visits, existing: existing)
-        let number = InvoiceNumbering.next(existing: data.invoices.map(\.number))
-        let invoice = Invoice.fromBilling(next.result, number: number, customerID: site.customerID, siteID: site.id, issueDate: Date(), netDays: data.profile.netDays)
+        // The contract's rules: an agreement's second pass, trigger, cap, materials and the property's own prices.
+        let next = data.contractNextBilling(contract)
+        let invoice = data.contractInvoice(next.result, contract: contract, customerID: site.customerID, now: Date())
+        let number = invoice.number
         var message = "Nothing new to bill."
         if !invoice.lines.isEmpty {
             data.invoices.append(invoice)
+            _ = data.stampTaxOnNewInvoices()
             save()
             message = "Created draft \(number) for \((data.invoices.last ?? invoice).total.formatted)."
+            if !next.result.flags.isEmpty { message += " Check before sending: " + next.result.flags.map(\.kind.title).joined(separator: ", ") + "." }
         }
         if !next.heldBack.isEmpty {
             message += " \(next.heldBack.count) visit(s) were added after their storm was invoiced and are not billed automatically."
@@ -396,6 +417,8 @@ public final class AppModel {
             for copy in store.dailyCopyURLs() + [store.backupURL] { try? FileManager.default.removeItem(at: copy) }
         }
         data = data.erasedCopy()
+        auditBaseline = nil
+        try? documentStorage?.deleteAll()                    // property documents go with the photos
         refreshServerFlag()
         forecast = nil; winterAlerts = []; pendingRestore = nil; lastSafetyCopy = nil; notice = nil
         clearWeather()                                       // AppModel+Weather.swift: the saved forecast goes too
@@ -443,6 +466,8 @@ public final class AppModel {
             var added = 0
             edit { added = $0.importRequests(incoming) }
             await syncBlastOptOuts()            // clients who unsubscribed from an email blast (AppModel+ClientBlasts.swift)
+            await syncProBilling()              // signed quotes, card payments, due installments (AppModel+ProBilling.swift)
+            await syncCustomerNotices()         // client page history, invoices, quotes, automatic emails (AppModel+CustomerNotices.swift)
             var text = added == 0 ? "No new requests." : "\(added) new request\(added == 1 ? "" : "s")."
             if resent > 0 { text += " Sent \(resent) earlier answer\(resent == 1 ? "" : "s") to client pages." }
             return text
@@ -610,16 +635,6 @@ public final class AppModel {
         }
     }
 
-    /// Reads a chosen spreadsheet file (CSV) for client import. Returns the report, or a message if the file cannot be read.
-    public func readImportFile(at url: URL) -> (report: ImportReport?, problem: String?) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { return (nil, "Could not read that file.") }
-        guard data.count <= 2_000_000 else { return (nil, "That file is larger than 2 MB. Split it and import in parts.") }
-        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return (nil, "That file is not text.") }
-        return (ClientImport.clients(from: text, existing: self.data), nil)
-    }
-
     // MARK: routing server
 
     public static let routingTokenKey = "routingToken"
@@ -716,8 +731,21 @@ public final class AppModel {
     /// Saves a visit. If automatic invoices are on, it also creates the invoice (and emails it if you chose that and
     /// the client agreed), then refreshes the client page.
     public func record(_ visit: VisitRecord) {
+        var visit = visit
+        // Phase 7: whose login logged it (a subcontractor's pay statement counts their visits by it).
+        if visit.byMemberID == nil, let me = data.currentMember?.id { visit.byMemberID = me }
+        if data.isSubcontractorSession {
+            // A sub's phone holds only the stops sent to it: no invoices, client pages or report emails start here.
+            // The office's phones do those when the visit arrives with the next sync.
+            data.visitLog.append(visit)
+            data.markStormJobDone(after: visit)
+            save()
+            return
+        }
         data.visitLog.append(visit)
         data.markStormJobDone(after: visit)   // StormMode.swift
+        stampVerifiedWeatherSoon()            // AppModel+VerifiedWeather.swift: National Weather Service, code only
+        publishVisitHistorySoon(siteIDs: [visit.siteID])   // AppModel+CustomerNotices.swift: the client page's history and the report email
         let outcome = data.autoInvoice(afterVisit: visit, now: Date())
         save()
         if outcome.invoice != nil { notice = outcome.note }
@@ -770,6 +798,7 @@ public final class AppModel {
         add("Dana Reyes", "7 Birch Ct", 0.040, 0.010, 3, 2, .perPush(rate: Money(dollars: 50), counting: .perVisit))
         add("Maple Plaza", "900 Maple Blvd", -0.010, -0.030, 1, 2, .timeAndMaterials(hourly: Money(dollars: 110), materialsMarkupPercent: 15))
         data = d
+        auditBaseline = nil                                  // sample clients are not edits worth a log line each
         save()
     }
 

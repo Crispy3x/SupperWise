@@ -60,14 +60,14 @@ extension AppData {
         guard let customer = customers.first(where: { $0.id == invoice.customerID }), let site = sites.first(where: { $0.id == invoice.siteID }) else {
             return .problem("Invoice \(invoice.number) has no client on file.")
         }
-        guard customer.optedOutAt == nil, customer.emailConsent else { return .problem("\(customer.name) has not agreed to emails, so it cannot be emailed. You can send it another way and mark it sent in Invoices.") }
+        guard !customer.emailStopped, customer.emailConsent else { return .problem("\(customer.name) has not agreed to emails, so it cannot be emailed. You can send it another way and mark it sent in Invoices.") }
         guard ContactValidation.isValidEmail(customer.email) else { return .problem("\(customer.name) has no valid email address.") }
         let base = clientPageBaseURL
         let token = portalLinks.first { $0.siteID == site.id }?.token
         let portal = (RoutingServerSettings.validatedURL(base) != nil && token != nil) ? "\(base.hasSuffix("/") ? String(base.dropLast()) : base)/c/\(token!)" : nil
         let company = companyName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Your snow crew" : companyName
         var message = InvoiceMessage.compose(invoice: invoice, customer: customer, site: site, company: company, portalURL: portal,
-                                             howToPay: profile.paymentInstructions, payLink: profile.payLink, calendar: calendar)
+                                             howToPay: profile.paymentInstructions, payLink: invoicePayLink(invoice), calendar: calendar)
         if let pdf = invoicePDF(number: invoice.number, calendar: calendar) { message.attachment = EmailAttachment(filename: pdf.filename, data: pdf.data) }
         return .ready(message)
     }
@@ -254,10 +254,14 @@ public enum AssistantTools {
         guard !data.customers.contains(where: { $0.name.lowercased() == name.lowercased() }) else { return .error("\(name) is already a client.") }
         let email = (input["email"]?.string ?? "").trimmingCharacters(in: .whitespaces)
         guard email.isEmpty || ContactValidation.isValidEmail(email) else { return .error("That email address does not look right.") }
-        let c = Customer(name: String(name.prefix(80)), phone: String((input["phone"]?.string ?? "").prefix(40)), email: email,
-                         isLead: input["is_lead"]?.bool ?? false)
-        data.customers.append(c)
+        let isLead = input["is_lead"]?.bool ?? false
         let address = (input["address"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // The plan's client and property limits (PlanAccess.swift). A lead does not count as a client.
+        if !isLead, let blocked = data.planBlocksAdding(.client, now: now) { return .error(blocked.message) }
+        if !address.isEmpty, let blocked = data.planBlocksAdding(.property, now: now) { return .error(blocked.message) }
+        let c = Customer(name: String(name.prefix(80)), phone: String((input["phone"]?.string ?? "").prefix(40)), email: email,
+                         isLead: isLead)
+        data.customers.append(c)
         if !address.isEmpty {
             data.sites.append(Site(customerID: c.id, address: String(address.prefix(200)), priority: 3, triggerInches: data.profile.defaultTriggerInches))
             data.ensurePortalLinks(now: now)

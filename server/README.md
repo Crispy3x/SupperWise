@@ -47,7 +47,7 @@ Run by the same server. Owner endpoints use the same `API_TOKENS` bearer token.
 - `POST /v1/portal/decisions`: accept or decline a request, with a message the client sees.
 - `POST /v1/send/email`: up to 100 messages per call, sent through the email provider.
 - `POST /v1/send/blast`: an email blast to clients (`blast.mjs`), up to 100 per call, one email per client with its own one-click unsubscribe link and `List-Unsubscribe` headers. Counts against the daily email limits; what does not fit comes back as `daily_limit`.
-- `GET /v1/portal/unsubscribes`: the unsubscribe tokens this business's clients used, so the app marks them as stopped. `GET|POST /u/<token>` is the client's unsubscribe page (public).
+- `GET /v1/portal/unsubscribes`: the unsubscribe tokens this business's clients used (`unsubscribes`) and those undone (`resubscribes`), so the app stops or restarts emails to them. `GET|POST /u/<token>` is the client's unsubscribe page (public), for blasts and the automatic notices. It stops emails only: the client page (`/c/`) stays open, and the page after it has a Resubscribe button (`POST action=resubscribe`; a one-click `List-Unsubscribe=One-Click` POST never resubscribes).
 - `GET /c/<token>` and `POST /c/<token>/request`: the client's page and request form (public, no login).
 - `GET /privacy`, `GET /support`, `GET /terms`: the public pages for the App Store listing (see below).
 
@@ -135,6 +135,42 @@ The same server also serves each client's private page (`/c/<token>`), sends ema
 - Blasts: set `PUBLIC_URL` (for example `https://ridgelineops.app`) so unsubscribe links point at the public address; without it the request's host is used. Each business may send `PORTAL_COMPANY_EMAIL_DAILY_CAP` emails a day (default 200, invoices and blasts together) within the server's `EMAIL_DAILY_CAP`. Addresses are never stored; only the random token from each unsubscribe link is kept, for up to 400 days unused.
 - Text message blasts are not offered: a hosted SMS provider (for example Twilio) would need carrier 10DLC registration and per-message fees.
 
+### Quotes signed online (`quotes.mjs`)
+The app puts a quote online with `PUT /v1/portal/quotes` (`{ quotes: [{ token, document, validUntil }] }`, the business key). `document` is the exact JSON text of the quote the customer will see; the server stores it as is and shows it at `/q/<token>`: the lines with their prices, optional items to tick, the payment schedule, the rules and the consent text. The customer types their name, draws a signature (a canvas in `assets/sign.js`, no third-party script), ticks the consent box and signs. The server records the name, the time, the IP address (`TRUST_PROXY` applies), the browser, the chosen optional items, the PNG of the signature and its strokes, the SHA-256 of the document text (`documentHash`) and a `recordHash` over all of it, and the app pulls it from `GET /v1/portal/quote-events?after=<cursor>`. The app checks both hashes against the document it published before it turns the quote into a contract, then makes the signed PDF and emails it. `/q/<token>/copy` shows the customer a copy to keep (`?download=1` saves it). `DELETE /v1/portal/quotes` withdraws unsigned quotes. Quotes are kept 400 days after their last change; answers wait 120 days for the app.
+
+### Card payments (`stripe.mjs`)
+Off until `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are set. Zero dependencies: the Stripe REST API is called with `fetch`, and webhook signatures are checked with `node:crypto` (HMAC-SHA256 over `t.body`, constant-time compare, 5 minute tolerance). Each event is handled once (by its id), and each payment is recorded once (by its PaymentIntent).
+- **Connect Standard:** `POST /v1/stripe/connect/link` makes the business's Stripe account (once) and returns an onboarding link the app opens in Safari; `/stripe/connect/return` and `/stripe/connect/refresh` are the pages Stripe sends the owner back to. `GET /v1/stripe/connect/status` says whether the account can take charges. Charges are direct charges on the business's own account (`Stripe-Account` header), so Stripe's fees and disputes are theirs.
+- **Pay page:** the app publishes open invoices with `PUT /v1/stripe/invoices` and links customers to `/p/<token>` from the invoice email, the PDF and the client page. The page opens Stripe Checkout. A card fee, when the business turned it on, is a separate line: at most 3%, never in states that ban surcharges (CT, MA, ME, PR), at most 2% in Colorado, none when the state is unknown, and credit cards only: if the card turns out to be debit or prepaid the fee is refunded at once. The owner's own pasted pay links stay as the fallback.
+- **Saved cards and automatic charges:** the pay page offers "Save a card" (Checkout in setup mode on a Stripe Customer). Invoices published with `autopay: true` are charged on their due day, then 3 and 7 days later if a charge fails, with an email to the customer (address read from Stripe) after each failure. Runs hourly; `STRIPE_AUTOCHARGE=0` turns it off.
+- **Events for the app:** `GET /v1/stripe/events?after=<cursor>`: `paid` (amount and fee), `fee_refunded`, `failed` (attempt and next try) and `card_saved`. The app records payments on the invoice, with the fee as its own line.
+- **Webhook:** in the Stripe Dashboard add the endpoint `https://<your server>/v1/stripe/webhook`, choose "Events on connected accounts" and select `checkout.session.completed` and `payment_intent.succeeded`. Copy its signing secret into `STRIPE_WEBHOOK_SECRET`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `STRIPE_SECRET_KEY` | none | The platform's secret key. Never printed or logged. |
+| `STRIPE_WEBHOOK_SECRET` | none | The webhook endpoint's signing secret. |
+| `STRIPE_CONNECT_CLIENT_ID` | none | Optional; not used by account links. |
+| `STRIPE_APPLICATION_FEE_PERCENT` | 0 | The platform's share of each card payment, in percent. 0 means none. |
+| `STRIPE_AUTOCHARGE` | on | `0` turns automatic charges off. |
+| `STRIPE_API_URL` | https://api.stripe.com | For tests only. |
+
+### Service history, invoices and quotes on the client page (`history.mjs`)
+The client page (`/c/<token>`) also shows the property's last visits, the client's invoices (Pay and a PDF download) and their open or signed quotes, and the history of their requests (sent, accepted or declined, with times).
+- `PUT /v1/portal/history` (business key or a crew key): `{ timeZone, sharePhotos, visits: [{ id, ref, at, doneAt, status, reason, services, depthInches, materials, weather, crew, hidden, photos: [{ id, kind }] }] }`. `ref` is the app's site id: only properties with a page of the same business are taken. The last 12 visits per property are kept, 10 are shown. Only the business key sets `hidden` and `sharePhotos`; a crew phone cannot unhide a visit. The answer lists `needPhotos`.
+- `PUT /v1/portal/photos/<id>?ref=&visit=&kind=before|after` (raw JPEG): at most 1600 px a side and 600 KB, only for a photo the visit lists. EXIF, GPS, XMP and comment segments are removed before the file is stored. `GET /c/<token>/photo/<id>.jpg` serves it only on that property's own page, of the same business, while the visit is not hidden and photos are shared.
+- `PUT /v1/portal/invoice-pdf?number=` (raw PDF, 400 KB): served at `/c/<token>/invoice/<number>.pdf` on the pages that list that invoice.
+- `PUT /v1/portal/client-data` (business key): `{ company, timeZone, settings, pages: [{ token, ref, label, email, unsub, name, bills, quotes }] }`. Updates each page's invoices and quotes (and makes a quiet page for a client who has none yet), and hands the contacts to `notices.mjs`.
+- Files live in `PORTAL_FILES_DIR` (default: `portal-files` next to `PORTAL_DATA_FILE`, in memory without one). `PORTAL_PHOTO_MAX_MB` (default 700) caps them all; `PORTAL_PHOTO_BUSINESS_MB` (default 150) caps one business, whose oldest photos go first. Over the server's cap an upload gets 507 and the page simply shows the visit without it. On Render's 1 GB disk that is roughly 4,000 photos at about 150 KB; grow the disk (and the caps) when needed.
+
+### Automatic customer emails (`notices.mjs`)
+On my way, the service report after each visit, and payment reminders (3 days before the due date, on it, and 7, 14 and 30 days after). Each business turns each kind on in the app; each notice is sent once (a key per notice), within `EMAIL_DAILY_CAP` and `PORTAL_COMPANY_EMAIL_DAILY_CAP`, with a one-click unsubscribe link that uses the client's blast unsubscribe token. Text messages are not sent by the server.
+- **Addresses:** sent by the app with `PUT /v1/portal/client-data`, only for clients who agreed to email, did not ask to stop and were not switched off. Stored encrypted with AES-256-GCM under a key from `NOTICE_KEY` (Render makes one), or from `API_TOKENS` when it is not set. Without either, contacts are not stored and automatic emails are off. Changing the key only means the app sends them again.
+- **On my way:** when a crew phone's live arrival times make a property the next stop (at most 90 minutes away), when Drive mode reaches it, or when the crew taps the button (`POST /v1/portal/notices/on-my-way`, crew keys allowed). Once per page per storm or route day.
+- **Service report:** after a visit is stored as done, once its verified weather is in (plus 2 minutes for photos) or `NOTICE_REPORT_DELAY_MIN` (default 20) passed. With office review on it waits in `GET /v1/portal/notices/reports` until `POST .../reports/send` (`{ ids }` or `{ all: true }`) or `.../reports/skip`; pending reports expire after 7 days.
+- **Reminders:** between 9 AM and 6 PM in the business's time zone; never for paid invoices, never while the app's data is over 3 days old, never within 5 days of a reminder sent from the app, and for invoices paid automatically by saved card only after the charge was tried.
+- `GET /v1/portal/notices/log?after=<cursor>`: what went out (kind, page, status, invoice or visit, time; never the text or address), kept 120 days, for the client's record in the app. `GET /v1/portal/notices/status` for the settings screen.
+
 ### In-app feedback (`feedback.mjs`)
 `POST /v1/feedback` takes "Suggest a feature" and "Report a problem" from the app and emails it to `SUPPORT_EMAIL` through the same Resend account (`RESEND_API_KEY`, `FROM_EMAIL`). Nothing is stored: the message is passed on and forgotten, and the log says only `feedback: sent kind=idea screenshot=0`. Daily counts for the limits are kept in memory.
 - **Who may call:** the app tokens already built into the app (`PORTAL_APP_TOKENS`, `AI_APP_TOKENS`), an owner token (`API_TOKENS`), or a business's own key. Anything else gets 401.
@@ -149,6 +185,27 @@ The same server also serves each client's private page (`/c/<token>`), sends ema
 | `FEEDBACK_PER_IP_DAY` | 30 | Messages a day from one connection (set `TRUST_PROXY=1` behind a proxy). |
 | `FEEDBACK_DAILY_CAP` | 300 | Messages a day for the whole server. |
 | `FEEDBACK_MAX_BODY_BYTES` | 3000000 | The largest request (a screenshot included). |
+
+### Crash and freeze reports (`crash.mjs`)
+`POST /v1/crash` takes crash, hang, CPU and disk-write reports from the app (Apple's MetricKit, collected by `RidgelineUI/CrashReporter.swift`) plus "closed while open" notices, and emails a short summary to `SUPPORT_EMAIL` through the same Resend account. The person can turn it off in Settings, "Send crash reports to the developer" (on by default; the privacy policy says so).
+- **No business data:** the phone cleans MetricKit's JSON to a list of allowed keys first (call stacks, the kind of failure, versions, device model; `CrashReportRedactor` in `Sources/RidgelineCore/CrashReports.swift`). Exception messages that could quote app values, the region setting and memory maps are dropped there.
+- **Who may call:** the same as feedback (app tokens, owner token, business key). Anything else gets 401.
+- **Body:** `{ deviceId, kind: "crash" | "hang" | "cpuException" | "diskWriteException" | "uncleanExit", summary, appVersion, osVersion, deviceModel, occurredAt, topFrames: [up to 12 strings], screen?, diagnostic?: { cleaned MetricKit JSON } }`. The device id is only for the per-device limit; it is never stored, logged or emailed.
+- **Email:** subject `[Crash] Crash in 1.5 (110): EXC_BAD_ACCESS (SIGSEGV)`, the top frames, and the cleaned JSON attached. One email per signature (kind, failure, top five frames and app version) per `CRASH_DEDUPE_HOURS`; repeats are counted and the next email says "Also seen N more times". At most `CRASH_EMAIL_DAILY_CAP` emails a day for the whole server.
+- **Kept:** the latest `CRASH_KEEP` reports for up to 30 days, in `CRASH_DATA_FILE` (put it on the persistent disk) or in memory when unset. Without email settings reports are still accepted and kept.
+- **Answers:** 202 `{ ok, signature }` (also when the email failed: the report is kept); 400 bad input; 413 too large; 429 a limit is reached. The app keeps reports on the phone and retries after 429, 5xx or no connection.
+- TestFlight and App Store builds also send crash logs to App Store Connect (TestFlight, Crashes) and the Xcode Organizer, symbolicated, but a day or so later; this endpoint adds an immediate email.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `CRASH_EMAIL_DAILY_CAP` | 50 | Crash emails a day for the whole server. |
+| `CRASH_DEDUPE_HOURS` | 24 | How long the same crash signature stays quiet after an email. |
+| `CRASH_DATA_FILE` | none | Where the latest reports are kept (JSON). In memory when unset. |
+| `CRASH_KEEP` | 200 | How many reports are kept. |
+| `CRASH_PER_DEVICE_DAY` | 20 | Reports a day from one phone, and from one business key. |
+| `CRASH_PER_IP_DAY` | 60 | Reports a day from one connection (set `TRUST_PROXY=1` behind a proxy). |
+| `CRASH_DAILY_CAP` | 2000 | Reports accepted a day for the whole server. |
+| `CRASH_MAX_BODY_BYTES` | 262144 | The largest report (256 KB). |
 
 ### Public pages for the App Store listing
 Three pages need no token and hold no client data. They use the same dark card style as the client page, and search engines may index them (client pages stay `noindex`).
@@ -170,10 +227,15 @@ phone), starting again on the 1st of each month (UTC):
 
 | Plan | Monthly price | Allowance | Yearly price | Allowance (a twelfth of the price) |
 |---|---|---|---|---|
-| Solo | $29.99 | $4.50 | $299.99 | $3.75 |
-| Pro | $64.99 | $9.75 | $649.99 | $8.12 |
-| Max | $149.99 | $22.50 | $1,499.99 | $18.75 |
-| No plan (free trial) | | `AI_TRIAL_BUDGET_USD` ($1) | | |
+| Solo | $14.99 | $2.25 | $149.99 | $1.87 |
+| Crew (sold under the `pro` product ids) | $39 | $5.85 | $390 | $4.88 |
+| Max (old product, kept for its subscribers) | $149.99 | $22.50 | $1,499.99 | $18.75 |
+| Winter pass (`com.supperwise.app.crew.winter`, Crew for one winter) | $129.99 once | $3.25 (a sixth) | | |
+| No plan (free trial or Free) | | `AI_TRIAL_BUDGET_USD` ($1) | | |
+
+The prices are the placeholders in the app's `Sources/RidgelineCore/PlanConfig.swift`; set `AI_PLAN_PRICES` when App Store
+Connect prices are final. A Winter pass has no end date from Apple: the server ends it on the first May 1 (UTC) at least 60 days
+after the purchase, the same rule as the app (a second pass stacked after the first is only known to the app).
 
 - *Which business:* with the built-in token (`AI_APP_TOKENS`) the app also sends `X-Ridgeline-Business`: the business key (owner
   devices) or the crew key (employees' phones) it already has for the client tracker. The server looks it up in the tracker's key
@@ -204,7 +266,7 @@ How a chat stays working (read this before changing `ai.mjs` or the app's `Assis
 | `AI_MAX_MESSAGES` | 120 | Most messages in one chat. The app starts a fresh chat by itself well before this. |
 | `AI_MAX_BODY_BYTES` | 400000 | Largest request. A chat that reaches it gets "too long" and the app starts a fresh one. |
 | `AI_BUDGET_PERCENT` | 15 | The most a business's assistant use may cost per month, as a percent of what its App Store plan costs per month (a yearly plan counts as a twelfth of its price). For `AI_PLANS` tokens it is a percent of what is left after Apple's cut. |
-| `AI_PLAN_PRICES` | built in | JSON to override the plan prices the allowance is worked out from, if App Store prices change: `{"pro": {"monthly": 64.99, "annual": 649.99}}`. Built in: Solo 29.99 / 299.99, Pro 64.99 / 649.99, Max 149.99 / 1499.99 (the app's `Pricing.swift`). |
+| `AI_PLAN_PRICES` | built in | JSON to override the plan prices the allowance is worked out from, if App Store prices change: `{"pro": {"monthly": 39, "annual": 390}, "winter": {"season": 129.99}}`. Built in: Solo 14.99 / 149.99, Pro (Crew) 39 / 390, Max 149.99 / 1499.99, Winter 129.99 (the app's `PlanConfig.swift`). |
 | `AI_REQUIRE_PRODUCTION` | off | `1` accepts only real App Store purchases. Off, Sandbox purchases (TestFlight) count too. |
 | `AI_PLANS` | none | For self-hosters: JSON that says what each owner token's customer pays: `{"<owner token>": {"plan": "pro", "crews": 2, "billing": "monthly"}}`. The app cannot change it. |
 | `APPLE_FEE_PERCENT` | 30 | Apple's cut. Use 15 if you are in the App Store Small Business Program. |

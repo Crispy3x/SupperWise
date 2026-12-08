@@ -3,9 +3,10 @@ import XCTest
 
 final class MaterialFormatTests: XCTestCase {
     func testUnitsAndSalt() {
-        XCTAssertEqual(MaterialType.allCases.count, 5)
+        XCTAssertEqual(MaterialType.allCases.count, 9)   // phase 2 added mix, ice melt and two chlorides; saved raw values never change
+        XCTAssertEqual(MaterialType.allCases.last, MaterialType.none)
         XCTAssertEqual(MaterialType.liquidBrine.unit, .gallons)
-        for m in [MaterialType.rockSalt, .treatedSalt, .sand, .none] { XCTAssertEqual(m.unit, .pounds) }
+        for m in [MaterialType.rockSalt, .treatedSalt, .sand, .saltSandMix, .iceMelt, .calciumChloride, .none] { XCTAssertEqual(m.unit, .pounds) }
         XCTAssertTrue(MaterialType.rockSalt.isSalt)
         XCTAssertTrue(MaterialType.treatedSalt.isSalt)
         XCTAssertFalse(MaterialType.sand.isSalt)
@@ -152,7 +153,7 @@ final class ProofPacketTests: XCTestCase {
         XCTAssertEqual(value(p, "Status"), "Done")
         XCTAssertEqual(value(p, "Snow depth"), "3.5 in")
         XCTAssertEqual(value(p, "Material"), "Rock salt, 200 lb")
-        XCTAssertEqual(value(p, "Weather"), "Light snow")
+        XCTAssertEqual(value(p, "Crew note (weather)"), "Light snow")
         XCTAssertEqual(value(p, "At the site"), "Yes, phone was at the site")
         XCTAssertEqual(value(p, "Photos"), "2 (1 before, 1 after)")
         XCTAssertEqual(p.custody, .photosNotChecked)
