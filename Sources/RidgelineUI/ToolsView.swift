@@ -22,6 +22,7 @@ extension ToolID {
         case .reports: return "chart.xyaxis.line"
         case .jobCosts: return "chart.bar.fill"
         case .prices: return "tag.fill"
+        case .pricingGuide: return "graduationcap.fill"
         case .taxCurrency: return "percent"
         case .emailBlast: return "envelope.badge.fill"
         case .whatsNew: return "gift.fill"
@@ -55,6 +56,7 @@ extension ToolID {
         case .reports: return .indigo
         case .jobCosts: return .teal
         case .prices: return .pink
+        case .pricingGuide: return .yellow
         case .taxCurrency: return .mint
         case .emailBlast: return .blue
         case .whatsNew: return .pink
@@ -117,8 +119,8 @@ struct ToolsView: View {
             list
                 .hideNavBar()
                 .navigationDestination(for: ToolID.self) { destination($0) }
-                .navigationDestination(isPresented: $upgrade) { pushed(SubscriptionView()) }
         }
+        .sheet(isPresented: $upgrade) { PlanPaywallSheet() }
         .onChange(of: upgrade) { _, open in if !open { FeedbackCenter.shared.record(.paywallDismissed) } }
         .sheet(isPresented: $showSeasonLinks) { SeasonLinksSheet() }
         .sheet(item: $blastAudience) { ClientBlastSheet(customerIDs: $0.ids, audienceName: "All clients") }   // ClientBlastViews.swift
@@ -255,6 +257,7 @@ struct ToolsView: View {
         case .reports: pushed(ReportsView())
         case .jobCosts: pushed(JobCostsView())
         case .prices: card(id) { ServicePricesCard() }          // QuickInvoiceViews.swift
+        case .pricingGuide: pushed(PricingGuideView())          // PricingGuideViews.swift
         case .requests: pushed(RequestsView())
         case .reviews: card(id) { ReviewSettingsCard() }        // ReviewRequestViews.swift
         case .importClients: pushed(CustomersView())
