@@ -239,10 +239,10 @@ struct ClaimPacketSheet: View {
                 RowDivider()
                 let weather = p.visits.filter { $0.weather != nil }.count
                 FactRow(label: "Weather looked up", value: p.visits.isEmpty ? "No visits" : "\(weather) of \(p.visits.count) visits",
-                        valueColor: weather < p.visits.count ? .orange : .primary)
+                        valueColor: weather < p.visits.count ? Look.stormText : .primary)
                 Label(p.logVerified ? "Visit log verified: no changes since recording" : "Visit log has been altered",
                       systemImage: p.logVerified ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(p.logVerified ? Color.green : Color.red)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(p.logVerified ? Look.good : Look.bad)
             }
         }
     }
@@ -252,7 +252,7 @@ struct ClaimPacketSheet: View {
     @ViewBuilder private func actions(_ siteID: UUID) -> some View {
         if let output {
             CardGroup(footer: "Made on this phone from the records kept on it. The packet's SHA-256 is printed on the cover.") {
-                Label("Claim packet ready", systemImage: "checkmark.circle.fill").font(.title3.weight(.semibold)).foregroundStyle(.green)
+                Label("Claim packet ready", systemImage: "checkmark.circle.fill").font(.title3.weight(.semibold)).foregroundStyle(Look.good)
                 Text(output.packet.filename).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                 Text("SHA-256 " + String(output.packet.fingerprint.prefix(16)) + "...")
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
@@ -278,7 +278,7 @@ struct ClaimPacketSheet: View {
         } else {
             PrimaryActionButton(title: "Make claim packet", icon: "doc.richtext") { Task { await make(siteID) } }
         }
-        if let problem { Text(problem).font(.footnote).foregroundStyle(.red) }
+        if let problem { ProblemText(message: problem) }
     }
 
     private func make(_ siteID: UUID) async {
@@ -312,7 +312,7 @@ struct VerifiedWeatherBlock: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
                 ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
-                    FactRow(label: fact.label, value: fact.value, valueColor: fact.tone == .warning ? .orange : .primary)
+                    FactRow(label: fact.label, value: fact.value, valueColor: fact.tone == .warning ? Look.stormText : .primary)
                         .font(.subheadline)
                 }
                 Text("Set by the app from the National Weather Service. It cannot be typed or edited.")

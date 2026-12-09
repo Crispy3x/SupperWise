@@ -230,7 +230,7 @@ struct StartStormSheet: View {
                         Toggle("Message clients who agreed", isOn: $messageClients).disabled(!canMessage)
                     }
                 }
-                if let problem { Text(problem).font(.footnote).foregroundStyle(.red).padding(.horizontal, 6) }
+                if let problem { ProblemText(message: problem).padding(.horizontal, 6) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -262,7 +262,7 @@ struct StartStormSheet: View {
                     Text("\(customer) · trigger \(String(format: "%g", site.triggerInches)) in").font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if site.latitude == nil || site.longitude == nil { StatusPill(text: "Not on map", color: .orange) }
+                if site.latitude == nil || site.longitude == nil { StatusPill(text: "Not on map", tone: .storm) }
             }
             .contentShape(Rectangle())
         }
@@ -309,12 +309,7 @@ struct FinishStormSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(finished == nil ? "Finish storm" : "Storm finished").font(.title3.weight(.medium))
-                Spacer()
-                CircleButton(icon: "xmark", label: "Close") { dismiss() }
-            }
-            .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 6)
+            SheetHeader(title: finished == nil ? "Finish storm" : "Storm finished") { dismiss() }
             AppPage(clearTabBar: false) {
                 if let r = finished ?? preview {
                     summaryCard(r.summary)
@@ -355,7 +350,7 @@ struct FinishStormSheet: View {
         CardGroup(title: "Visits logged, storm \(s.stormName)") {
             FactRow(label: "Sites done", value: "\(s.sitesServiced) of \(s.sitesPlanned)")
             FactRow(label: "Pushes", value: "\(s.pushes)")
-            if s.skippedVisits > 0 { FactRow(label: "Could not service", value: "\(s.skippedVisits)", valueColor: .orange) }
+            if s.skippedVisits > 0 { FactRow(label: "Could not service", value: "\(s.skippedVisits)", valueColor: Look.stormText) }
             FactRow(label: "Deepest snow", value: s.deepestInches.map { inchesText($0) } ?? "Not logged")
             if let avg = s.averageDepthInches { FactRow(label: "Average depth", value: inchesText(avg)) }
             if s.materials.isEmpty {
@@ -368,7 +363,7 @@ struct FinishStormSheet: View {
             if !s.sitesNotVisited.isEmpty {
                 let n = s.sitesNotVisited.count
                 Text("\(n) site\(n == 1 ? " has" : "s have") no visit logged. Finishing takes \(n == 1 ? "its job" : "their jobs") off the schedule.")
-                    .font(.footnote).foregroundStyle(.orange)
+                    .font(.footnote).foregroundStyle(Look.stormText)
             }
         }
     }
@@ -380,7 +375,7 @@ struct FinishStormSheet: View {
             if !o.created.isEmpty { FactRow(label: "Total", value: o.total.formatted) }
             if !o.alreadyInvoiced.isEmpty { FactRow(label: "Already invoiced for this storm", value: "\(o.alreadyInvoiced.count)") }
             if !o.nothingToBill.isEmpty { FactRow(label: "Covered by contract", value: "\(o.nothingToBill.count)") }
-            if !o.noContract.isEmpty { FactRow(label: "No contract, not billed", value: "\(o.noContract.count)", valueColor: .orange) }
+            if !o.noContract.isEmpty { FactRow(label: "No contract, not billed", value: "\(o.noContract.count)", valueColor: Look.stormText) }
         }
     }
 
@@ -399,12 +394,7 @@ private struct DraftInvoicesSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Draft invoices").font(.title3.weight(.medium))
-                Spacer()
-                CircleButton(icon: "xmark", label: "Close") { dismiss() }
-            }
-            .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 6)
+            SheetHeader(title: "Draft invoices") { dismiss() }
             InvoicesView()
         }
         .background(PageBackdrop())

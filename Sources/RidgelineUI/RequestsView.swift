@@ -36,14 +36,17 @@ struct RequestsView: View {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                         .padding(.horizontal, 6).frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if pending.isEmpty {
+                    EmptyCard(icon: "tray", title: "Nothing waiting", message: "When a client asks for a visit or sends a note on their page, it shows up here.")
+                } else {
                 CardGroup(title: "Waiting for you") {
-                    if pending.isEmpty { Text("Nothing waiting.").foregroundStyle(.secondary) }
                     ForEach(Array(pending.enumerated()), id: \.offset) { index, r in
                         VStack(alignment: .leading, spacing: 14) {
                             if index > 0 { RowDivider() }
                             pendingRow(r)
                         }
                     }
+                }
                 }
                 if !answered.isEmpty {
                     CardGroup(title: "Answered") {
@@ -84,7 +87,7 @@ struct RequestsView: View {
             HStack {
                 Text(address(r)).font(.headline)
                 Spacer()
-                if r.kind == .urgent { StatusPill(text: "Urgent", color: .orange) }
+                if r.kind == .urgent { StatusPill(text: "Urgent", tone: .storm) }
             }
             Text(r.kind.title + (r.urgentReason.map { ": " + $0.title } ?? "")).font(.subheadline)
             if !r.note.isEmpty { Text("\"\(r.note)\"").font(.footnote).foregroundStyle(.secondary) }

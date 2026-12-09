@@ -94,9 +94,15 @@ struct TimeClockView: View {
 
     private func siteName(_ id: UUID?) -> String { model.data.sites.first { $0.id == id }?.address ?? "General" }
 
+    /// The hero's chip: how many people are on the clock right now.
+    private var onTheClock: Int { model.data.timeEntries.filter { $0.end == nil }.count }
+
     var body: some View {
         ScreenStack {
             AppPage {
+                HeroHeader(label: "Crew", title: "Time clock",
+                           chip: onTheClock == 0 ? "Nobody on the clock" : "\(onTheClock) on the clock",
+                           chipIcon: "clock", chipTone: onTheClock == 0 ? .neutral : .good)
                 if let p = current {
                     if unlocked(p) {
                         punchCard(p)
@@ -111,13 +117,12 @@ struct TimeClockView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
                 }
                 if let problem {
-                    Text(problem).font(.footnote).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
+                    ProblemText(message: problem).padding(.horizontal, 6)
                 }
                 CrewSyncStatusCard()    // AccountSyncViews.swift: did the punch reach the boss yet
                 MyTimesheetWeekCard()   // TimesheetApprovalViews.swift: submit my week (crew and subs, not the owner)
                 recentCard
             }
-            .navigationTitle("Time clock")
         }
         .sensoryFeedback(.error, trigger: shakes)
         .onAppear(perform: screenshotSetup)
@@ -223,9 +228,9 @@ struct TimeClockView: View {
                     PINDots(digits: digits, shakes: shakes)
                     if locked {
                         Text("Too many wrong tries. Try again in \(Self.clockText(state.secondsLeft(now: context.date))).")
-                            .font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center)
+                            .font(.callout).foregroundStyle(Look.stormText).multilineTextAlignment(.center)
                     } else if let wrongNote {
-                        Text(wrongNote).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
+                        Text(wrongNote).font(.callout).foregroundStyle(Look.bad).multilineTextAlignment(.center)
                     }
                     PINKeypad(digits: $digits, disabled: locked, onComplete: onTyped)
                 }
@@ -339,7 +344,7 @@ struct TimeClockView: View {
                         }
                         Spacer()
                         Button { crewOut(entry.memberName, lead: lead) } label: {
-                            Text("Clock out").font(.headline).foregroundStyle(Color.red)
+                            Text("Clock out").font(.headline).foregroundStyle(Look.bad)
                                 .padding(.horizontal, 18).frame(minHeight: 56)
                                 .background(Color.red.opacity(0.12), in: Capsule())
                         }
@@ -433,7 +438,7 @@ struct TimeClockView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         if entry.end == nil && entry.hours(now: Date()) > 12 {
                             Text("Still clocked in after 12 hours. Check for a missed clock out.")
-                                .font(.footnote).foregroundStyle(.orange)
+                                .font(.footnote).foregroundStyle(Look.stormText)
                         }
                     }
                 }

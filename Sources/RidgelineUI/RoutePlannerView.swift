@@ -394,7 +394,7 @@ private struct RoutePlannerPanel: View {
         VStack(spacing: 0) {
             searchBar(r).padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 8)
             if let problem = speechProblem {
-                Text(problem).font(.footnote).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+                ProblemText(message: problem, tone: .storm)
                     .padding(.horizontal, 22).padding(.bottom, 6)
             }
             if isSearching { suggestions(r) } else { routeList(r) }
@@ -453,7 +453,7 @@ private struct RoutePlannerPanel: View {
                 #if canImport(Speech) && os(iOS)
                 Button { Task { await speech.toggle() } } label: {
                     Image(systemName: speech.isListening ? "stop.circle.fill" : "mic.fill")
-                        .foregroundStyle(speech.isListening ? Color.red : Color.secondary)
+                        .foregroundStyle(speech.isListening ? Look.bad : Color.secondary)
                 }
                 .buttonStyle(.plain).accessibilityLabel(speech.isListening ? "Stop listening" : "Say an address")
                 #endif
@@ -648,14 +648,14 @@ private struct RoutePlannerPanel: View {
                 sectionTitle("Stops")
                 Spacer()
                 if r.numbered && !working {
-                    Button("Optimize again", action: onOptimize).font(.subheadline.weight(.semibold)).buttonStyle(.borderless)
+                    plannerPill("Optimize again", action: onOptimize).padding(.top, 12)
                 }
                 #if os(iOS)
                 if r.stops.count > 1 {
-                    Button(editMode == .active ? "Done" : "Reorder") {
+                    plannerPill(editMode == .active ? "Done" : "Reorder") {
                         withAnimation { editMode = editMode == .active ? .inactive : .active }
                     }
-                    .font(.subheadline.weight(.semibold)).buttonStyle(.borderless)
+                    .padding(.top, 12)
                 }
                 #endif
             }
@@ -666,7 +666,7 @@ private struct RoutePlannerPanel: View {
             }
             let codes = d.routeStopCodes(d.routeStopKeys(r.stops, on: day))   // RidgelineCore/RouteStopCodes.swift
             ForEach(Array(r.stops.enumerated()), id: \.element.id) { i, s in
-                stopRow(r, index: i, stop: s, code: codes[s.id]).plannerRow(Look.card)
+                stopRow(r, index: i, stop: s, code: codes[s.id]).plannerCardRow(.only)
             }
             .onMove { from, to in move(r, from: from, to: to) }
             if let note {
@@ -689,25 +689,29 @@ private struct RoutePlannerPanel: View {
         #endif
     }
 
+    /// The paywall's hero: the route's length as the label, the weekday as the headline, the date chip opens the day picker.
     private func header(_ r: DayRoute) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(r.stops.isEmpty ? "No stops yet" : (r.plan.map(RouteText.summary) ?? "\(r.stops.count) stops"))
-                .font(.subheadline).foregroundStyle(.secondary)
-            Button { sheet = .day } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(day.formatted(.dateTime.weekday(.wide))).font(.largeTitle.bold()).foregroundStyle(.primary)
-                    Text(day.formatted(.dateTime.month(.abbreviated).day())).font(.title3).foregroundStyle(.secondary)
-                    Image(systemName: "chevron.down").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                }
-            }
-            .buttonStyle(.borderless)
+        HeroHeader(label: r.stops.isEmpty ? "No stops yet" : (r.plan.map(RouteText.summary) ?? "\(r.stops.count) stops"),
+                   title: day.formatted(.dateTime.weekday(.wide)),
+                   chip: day.formatted(.dateTime.month(.abbreviated).day()), chipIcon: "calendar",
+                   chipAction: { sheet = .day })
             .accessibilityHint("Pick another day")
+            .padding(.top, 2)
+    }
+
+    /// A small dark pill button in a section heading: Optimize again, Reorder. 44 pt tall for gloves.
+    private func plannerPill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                .padding(.horizontal, 14).frame(minHeight: Look.roundButton)
+                .background(Look.pill, in: Capsule())
+                .contentShape(Capsule())
         }
-        .padding(.top, 4)
+        .buttonStyle(.borderless)
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 10)
+        SectionLabel(text: text).padding(.top, 12).padding(.leading, 4)
     }
 
     @ViewBuilder private func setupRows(_ r: DayRoute) -> some View {
@@ -718,7 +722,7 @@ private struct RoutePlannerPanel: View {
             return d.depot == nil ? "Set where you start" : "Start at the yard"
         }()
         setupRow(leading: clockText(startTime), title: startTitle, detail: "Leave at \(clockText(startTime))",
-                 icon: "house.fill", tint: .green) { sheet = .start }
+                 icon: "house.fill", tint: .green, position: .first) { sheet = .start }
         let finishTitle: String = {
             switch s.finishKind {
             case .returnToStart: return "Finish back at the start"
@@ -727,13 +731,13 @@ private struct RoutePlannerPanel: View {
             }
         }()
         let finishDetail: String? = r.stops.isEmpty ? nil : r.plan.map { "Done about \(clockText($0.endTime))" }
-        setupRow(leading: nil, title: finishTitle, detail: finishDetail, icon: "flag.checkered", tint: .orange) { sheet = .finish }
+        setupRow(leading: nil, title: finishTitle, detail: finishDetail, icon: "flag.checkered", tint: .orange, position: .middle) { sheet = .finish }
         if let b = s.defaultBreak {
             let at = r.plan?.breakStart.map { " at \(clockText($0))" } ?? ""
             setupRow(leading: nil, title: "\(b.minutes) min break\(at)", detail: RouteText.breakDetail(b),
-                     icon: "cup.and.saucer.fill", tint: .brown) { sheet = .rest }
+                     icon: "cup.and.saucer.fill", tint: .brown, position: .middle) { sheet = .rest }
         } else {
-            setupRow(leading: nil, title: "No break set", detail: "Set a default break", icon: "cup.and.saucer.fill", tint: .brown) { sheet = .rest }
+            setupRow(leading: nil, title: "No break set", detail: "Set a default break", icon: "cup.and.saucer.fill", tint: .brown, position: .middle) { sheet = .rest }
         }
         // Which app Navigate opens on this phone (NavigationHandoff.swift). Anyone can pick it: it is their own phone.
         NavigationAppMenu { app in
@@ -752,10 +756,11 @@ private struct RoutePlannerPanel: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .plannerRow(Look.card)
+        .plannerCardRow(.last)
     }
 
-    private func setupRow(leading: String?, title: String, detail: String?, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+    private func setupRow(leading: String?, title: String, detail: String?, icon: String, tint: Color, position: PlannerCardPosition,
+                          action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Circle().fill(tint).frame(width: 8, height: 8)
@@ -776,7 +781,7 @@ private struct RoutePlannerPanel: View {
         }
         .buttonStyle(.plain)
         .disabled(!canPlan)
-        .plannerRow(Look.card)
+        .plannerCardRow(position)
     }
 
     /// One stop, laid out like a route list in a delivery app: its number in the drive order on the left, the street,
@@ -798,7 +803,7 @@ private struct RoutePlannerPanel: View {
                     VStack(alignment: .leading, spacing: 3) {
                         if let timed, timed.breakBefore, let b = d.routeSettings.defaultBreak {
                             Label("\(b.minutes) min break first", systemImage: "cup.and.saucer.fill").font(.caption.weight(.semibold))
-                                .foregroundStyle(.brown)
+                                .foregroundStyle(Look.stormText)
                         }
                         Text(lines.street).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         if !second.isEmpty { Text(second).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
@@ -889,13 +894,13 @@ private struct RoutePlannerPanel: View {
         let title = stale ? "Unfinished route from \(run.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))"
                           : "Route in progress"
         return HStack(spacing: 10) {
-            Image(systemName: stale ? "exclamationmark.triangle.fill" : "location.fill").foregroundStyle(stale ? Color.orange : tint)
+            Image(systemName: stale ? "exclamationmark.triangle.fill" : "location.fill").foregroundStyle(stale ? Look.stormText : tint)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text("\(finished) of \(run.count) stops finished").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 6)
-            Button("End", action: onEndSaved).font(.subheadline.weight(.semibold)).foregroundStyle(.red).buttonStyle(.borderless)
+            Button("End", action: onEndSaved).font(.subheadline.weight(.semibold)).foregroundStyle(Look.bad).buttonStyle(.borderless)
             Button("Resume", action: onResume).font(.subheadline.weight(.semibold)).buttonStyle(.borderless)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -919,26 +924,15 @@ private struct RoutePlannerPanel: View {
 
     private func startButton(_ r: DayRoute, resuming: Bool) -> some View {
         let ready = r.ready || resuming
-        return Button {
-            if resuming { onResume() } else if ready { onStart(r) } else { onOptimize() }
-        } label: {
-            HStack(spacing: 10) {
-                if working {
-                    ProgressView().tint(.white)
-                } else {
-                    Image(systemName: ready ? "location.fill" : "arrow.triangle.2.circlepath")
-                }
-                Text(working ? "Optimizing..." : (resuming ? "Resume route" : (ready ? "Start route" : "Optimize route")))
+        return PinnedBottomBar {
+            PrimaryActionButton(title: resuming ? "Resume route" : (ready ? "Start route" : "Optimize route"),
+                                icon: ready ? "location.fill" : "arrow.triangle.2.circlepath", busy: working) {
+                if resuming { onResume() } else if ready { onStart(r) } else { onOptimize() }
             }
-            .font(.title3.weight(.semibold)).foregroundStyle(.white)
-            .frame(maxWidth: .infinity).padding(.vertical, 16)
-            .background(tint, in: Capsule())
             .opacity(r.stops.isEmpty && !resuming ? 0.45 : 1)
+            .disabled(working || (r.stops.isEmpty && !resuming))
+            .accessibilityLabel(working ? "Optimizing" : (resuming ? "Resume route" : (ready ? "Start route" : "Optimize route")))
         }
-        .buttonStyle(.plain)
-        .disabled(working || (r.stops.isEmpty && !resuming))
-        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
-        .background(Look.page)
     }
 
     // MARK: sheets
@@ -991,7 +985,27 @@ private extension View {
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
     }
+
+    /// A row drawn as part of a 22 pt card on the planner's page: rounded on top for the first row, at the bottom for
+    /// the last, both for a card on its own (a stop).
+    func plannerCardRow(_ position: PlannerCardPosition) -> some View {
+        let r = Look.cardCorner
+        let top: CGFloat = position == .first || position == .only ? r : 0
+        let bottom: CGFloat = position == .last || position == .only ? r : 0
+        let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom,
+                                           topTrailingRadius: top, style: .continuous)
+        return self.listRowBackground(
+                shape.fill(Look.card)
+                    .padding(.horizontal, 16)
+                    .padding(.top, position == .only ? 4 : 0).padding(.bottom, position == .only ? 4 : 0)
+            )
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: position == .only ? 10 : 6, leading: 30, bottom: position == .only ? 10 : 6, trailing: 30))
+    }
 }
+
+/// Where a row sits in a planner card.
+enum PlannerCardPosition { case only, first, middle, last }
 
 /// A small outlined chip under a stop: "⏱ 15 min", "# ID A2".
 private struct PlannerChip: View {
@@ -1171,12 +1185,7 @@ private struct PlannerSheetScaffold<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(title).font(.title3.weight(.semibold)).lineLimit(1)
-                Spacer()
-                CircleButton(icon: "xmark", label: "Close") { dismiss() }
-            }
-            .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 6)
+            SheetHeader(title: title) { dismiss() }
             AppPage(clearTabBar: false) { content }
         }
         .background(PageBackdrop())
@@ -1256,7 +1265,7 @@ private struct RouteStartSheet: View {
                     TextField("Street, town", text: $address).textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 }
             }
-            if let problem { Text(problem).font(.callout).foregroundStyle(.orange) }
+            if let problem { ProblemText(message: problem, tone: .storm) }
             PrimaryActionButton(title: working ? "Finding..." : "Save", icon: "checkmark") { Task { await save() } }
                 .disabled(working)
         }
@@ -1336,7 +1345,7 @@ private struct RouteFinishSheet: View {
                     TextField("Street, town", text: $address).textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 }
             }
-            if let problem { Text(problem).font(.callout).foregroundStyle(.orange) }
+            if let problem { ProblemText(message: problem, tone: .storm) }
             PrimaryActionButton(title: working ? "Finding..." : "Save", icon: "checkmark") { Task { await save() } }
                 .disabled(working)
         }
@@ -1523,7 +1532,7 @@ private struct PlannerStopSheet: View {
                 if canEdit {
                     SecondaryActionButton(title: adHoc != nil ? "Remove stop" : "Skip this visit", icon: "minus.circle") { remove() }
                 }
-                if let problem { Text(problem).font(.callout).foregroundStyle(.orange) }
+                if let problem { ProblemText(message: problem, tone: .storm) }
             }
         }
         .onAppear {

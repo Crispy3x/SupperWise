@@ -70,12 +70,11 @@ private struct WeatherContent: View {
             CurrentConditionsCard(report: report, now: now)
             if let problem = model.weatherError {
                 HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.icloud.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.icloud.fill").foregroundStyle(Look.stormText)
                     Text("Showing the forecast from \(report.fetchedAt.formatted(date: .omitted, time: .shortened)). \(problem)")
                         .font(.footnote).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Button("Retry") { Task { await model.refreshWeatherReport() } }
-                        .font(.footnote.weight(.semibold)).buttonStyle(.bordered)
+                    CompactPillButton(title: "Retry") { Task { await model.refreshWeatherReport() } }
                 }
                 .padding(12)
                 .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -259,7 +258,7 @@ private struct OutlookCard: View {
                             .font(.caption.weight(.bold)).foregroundStyle(purple)
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(purple.opacity(0.14), in: Capsule())
-                            .accessibilityLabel("Written by the assistant")
+                            .accessibilityLabel("Written by Bob")
                     }
                 }
                 Spacer(minLength: 0)

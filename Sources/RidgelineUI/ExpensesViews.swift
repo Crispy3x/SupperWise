@@ -119,7 +119,7 @@ struct ProfitView: View {
             let up = r.profitChange.cents >= 0
             let amount = Money(cents: abs(r.profitChange.cents)).formatted
             Text("\(up ? "\u{2197}" : "\u{2198}") \(amount) \(up ? "more" : "less") than \(period.previousPhrase)")
-                .font(.callout.weight(.medium)).foregroundStyle(up ? Color.green : Color.red)
+                .font(.callout.weight(.medium)).foregroundStyle(up ? Look.good : Look.bad)
         } else {
             Text("Nothing \(period.previousPhrase) to compare with").font(.callout).foregroundStyle(.secondary)
         }
@@ -163,8 +163,8 @@ struct ProfitView: View {
                 .frame(height: 200)
             }
             RowDivider()
-            FactRow(label: "Money in", value: r.moneyIn.formatted, valueColor: .green)
-            FactRow(label: "Money out", value: r.moneyOut.formatted, valueColor: r.moneyOut.cents > 0 ? .red : .primary)
+            FactRow(label: "Money in", value: r.moneyIn.formatted, valueColor: Look.good)
+            FactRow(label: "Money out", value: r.moneyOut.formatted, valueColor: r.moneyOut.cents > 0 ? Look.bad : .primary)
         }
     }
 
@@ -356,19 +356,14 @@ struct ExpenseSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(expense == nil ? "Add expense" : "Edit expense").font(.title3.weight(.medium))
-                Spacer()
-                CircleButton(icon: "xmark", label: "Close") { dismiss() }
-            }
-            .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 6)
+            SheetHeader(title: expense == nil ? "Add expense" : "Edit expense") { dismiss() }
             AppPage(clearTabBar: false) {
                 PillChoice(options: [(false, "Amount", "dollarsign.circle"), (true, "Mileage", "car.fill")], selection: $byMile)
                 amountCard
                 detailsCard
                 receiptCard
                 if let problem {
-                    Label(problem, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                    ProblemText(message: problem, icon: "exclamationmark.circle", tone: .storm)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 PrimaryActionButton(title: "Save expense", icon: "checkmark") { save() }

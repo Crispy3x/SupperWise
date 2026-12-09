@@ -16,14 +16,13 @@ struct WelcomeRoleView: View {
             PageBackdrop()
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    Spacer(minLength: 24)
-                    IconTile(icon: "snowflake", tint: Theme.accent(model.data.profile.accentColor), size: 72)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Welcome to Ridgeline Ops").font(.largeTitle.bold())
-                        Text("Routes, jobs, clients and your crew in one app for snow and landscaping businesses.")
-                            .font(.title3).foregroundStyle(.secondary)
+                    Spacer(minLength: 12)
+                    // The paywall's hero: the brand tile, the app's name as the label, one headline and a chip.
+                    HeroHeader(label: "Snow and landscaping", title: "Welcome to Ridgeline Ops",
+                               chip: "Routes, jobs, clients and crew", chipIcon: "snowflake") {
+                        PaywallBrandTile()   // PlanPaywallViews.swift
                     }
-                    Text("Who are you?").font(.headline).padding(.top, 8)
+                    SectionLabel(text: "Who are you?").padding(.top, 8).padding(.leading, 4)
                     RoleCard(icon: "briefcase.fill", title: "I own the business",
                              message: "Set up your business, add clients, jobs and your team. Free for \(Pricing.trialDays) days.") {
                         ownerSheet = true
@@ -35,9 +34,10 @@ struct WelcomeRoleView: View {
                         employeeSheet = true
                     }
                     Text("You stay signed in on this device until you sign out.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
                 }
-                .padding(24)
+                .padding(.horizontal, 20).padding(.vertical, 24)
                 .frame(maxWidth: 560, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
@@ -67,6 +67,7 @@ private struct RoleCard: View {
             }
             .padding(18)
             .background(Look.card, in: RoundedRectangle(cornerRadius: Look.cardCorner, style: .continuous))
+            .shadow(color: Look.cardShadow, radius: 8, x: 0, y: 3)
             .overlay(RoundedRectangle(cornerRadius: Look.cardCorner, style: .continuous).stroke(Look.stroke, lineWidth: 1))
         }
         .buttonStyle(.plain)
@@ -87,12 +88,7 @@ struct OwnerAccessView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Business owner").font(.title3.weight(.medium))
-                Spacer()
-                CircleButton(icon: "xmark", label: "Close") { dismiss() }
-            }
-            .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 6)
+            SheetHeader(title: "Business owner") { dismiss() }
             AppPage(clearTabBar: false) {
                 if hasLogin {
                     CardGroup(title: "Sign in") {
@@ -133,7 +129,7 @@ struct OwnerAccessView: View {
                 }
                 // Right under the sign-in button, so a wrong password is not answered off the bottom of the screen.
                 if let problem {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red)
+                    ProblemText(message: problem, icon: "exclamationmark.triangle.fill")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
                 }
                 #if canImport(AuthenticationServices)
@@ -214,12 +210,7 @@ struct EmployeeSignInView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Employee sign in").font(.title3.weight(.medium))
-                Spacer()
-                CircleButton(icon: "xmark", label: "Close") { dismiss() }
-            }
-            .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 6)
+            SheetHeader(title: "Employee sign in") { dismiss() }
             AppPage(clearTabBar: false) {
                 CardGroup(footer: "Your boss made these for you in Menu, Business, Team. What you can see and do in the app was chosen by your boss. Forgot your password? Ask your boss to set a new one.") {
                     VStack(alignment: .leading, spacing: 10) {
@@ -256,7 +247,7 @@ struct EmployeeSignInView: View {
                     .opacity(canSignIn ? 1 : 0.4)
                 }
                 if let problem {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red)
+                    ProblemText(message: problem, icon: "exclamationmark.triangle.fill")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
                 }
                 Text(model.teamSyncAvailable

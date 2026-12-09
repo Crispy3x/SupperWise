@@ -314,7 +314,7 @@ struct StatusBanners: View {
                 HStack {
                     Text("Previewing as \(member.name)").font(.footnote.bold())
                     Spacer()
-                    Button("Exit preview") { model.exitPreview() }.font(.footnote).buttonStyle(.bordered)
+                    CompactPillButton(title: "Exit preview") { model.exitPreview() }
                 }
                 .padding(8).background(.orange.opacity(0.25))
             }
@@ -322,7 +322,7 @@ struct StatusBanners: View {
                 VStack(spacing: 4) {
                     Text(notice).font(.footnote)
                     if !model.savingIsBlocked {
-                        Button("Dismiss") { model.dismissLoadNotice() }.font(.footnote).buttonStyle(.bordered)
+                        CompactPillButton(title: "Dismiss") { model.dismissLoadNotice() }
                     }
                     if model.data.isOwnerSession { RestoreEarlierCopyButton(compact: true) }   // SavedCopiesSheet.swift
                 }
@@ -335,7 +335,7 @@ struct StatusBanners: View {
                 HStack {
                     Text(note).font(.footnote)
                     Spacer()
-                    Button("OK") { model.notice = nil }.font(.footnote).buttonStyle(.bordered)
+                    CompactPillButton(title: "OK") { model.notice = nil }
                 }
                 .padding(8).background(.green.opacity(0.15))
             }
@@ -404,7 +404,7 @@ struct SparkleButton: View {
                 .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Assistant")
+        .accessibilityLabel("Ask Bob")
     }
 }
 
@@ -546,7 +546,7 @@ private struct PageScreen: View {
         case .fieldWork: MenuHub(screen: screen, items: fieldItems)
         case .business: MenuHub(screen: screen, items: businessItems)
         case .profit: ProfitView()   // ExpensesViews.swift
-        case .timeClock: TimeClockView()   // its own hero: on the clock or ready to start
+        case .timeClock: TimeClockView()   // its own hero, with how many are on the clock
         default:
             VStack(spacing: 0) {
                 ScreenHeader(icon: screen.icon, title: screen.title, trailing: "")
@@ -630,11 +630,12 @@ private struct MenuHub: View {
     @ViewBuilder private func destination(_ s: ShellScreen) -> some View {
         Group {
             switch s {
-            case .visits: TodayView()
-            case .proof: ProofView()
+            // These four have no hero of their own (the menu page and Tools give them one), so they get the same one here.
+            case .visits: heroed(s) { TodayView() }
+            case .proof: heroed(s) { ProofView() }
             case .timeClock: TimeClockView()
-            case .storm: StormView()
-            case .quotes: QuotesView()
+            case .storm: heroed(s) { StormView() }
+            case .quotes: heroed(s) { QuotesView() }
             case .revenue: RevenueView()
             case .team: TeamView()
             case .profit: ProfitView()
@@ -644,6 +645,14 @@ private struct MenuHub: View {
         .environment(\.embeddedInStack, true)
         .circleBack()
         .pageBackground()
+    }
+
+    private func heroed<V: View>(_ s: ShellScreen, @ViewBuilder _ view: () -> V) -> some View {
+        VStack(spacing: 0) {
+            ScreenHeader(icon: s.icon, title: s.title, trailing: "")
+                .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 8)
+            view()
+        }
     }
 }
 
@@ -657,12 +666,7 @@ struct NotificationsSheet: View {
     var body: some View {
         let items = Notifications.items(for: model.data, now: Date())
         VStack(spacing: 0) {
-            HStack {
-                Text("Notifications").font(.title3.weight(.medium))
-                Spacer()
-                CircleButton(icon: "xmark", label: "Close") { dismiss() }
-            }
-            .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 6)
+            SheetHeader(title: "Notifications") { dismiss() }
             AppPage(clearTabBar: false) {
                 if items.isEmpty {
                     EmptyCard(icon: "checkmark.circle", title: "You are all caught up.", message: "New requests, invoices, jobs, client notes and tips, and weather alerts show up here.")

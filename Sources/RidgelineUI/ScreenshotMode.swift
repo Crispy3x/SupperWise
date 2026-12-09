@@ -14,6 +14,11 @@ enum ScreenshotMode {
         #endif
     }
     static var light: Bool { UserDefaults.standard.bool(forKey: "uiLight") }
+    /// The first-run question a screenshot starts on (`-uiStep 2`); -1, the intro, in normal use.
+    static var onboardingStep: Int {
+        guard shot == "onboarding", let raw = UserDefaults.standard.string(forKey: "uiStep"), let n = Int(raw) else { return -1 }
+        return min(max(n, -1), Onboarding.steps.count - 1)
+    }
     /// `-uiAnchor 0.5` starts scrolling pages half-way down, `1` at the bottom, so long pages can be photographed in parts.
     static var anchor: UnitPoint? {
         #if DEBUG
@@ -106,11 +111,11 @@ enum ScreenshotMode {
 
     @MainActor static func prepare(_ model: AppModel) {
         guard let shot else { return }
-        if shot == "welcome" { return }
+        if shot == "welcome" { if light { model.data.profile.appearance = "light" }; return }
         var d = AppData()
         d.subscription = .startTrial(at: Date().addingTimeInterval(-2 * 86_400))
         try? d.startOwnerSessionWithoutLogin(now: Date())
-        if shot == "onboarding" { model.data = d; return }
+        if shot == "onboarding" { if light { d.profile.appearance = "light" }; model.data = d; return }
         d.companyName = "Ridge Plow & Lawn"
         d.profile.onboardingCompletedAt = Date()
         d.profile.services = [.snowPlowing, .salting, .mowing]
@@ -180,6 +185,8 @@ enum ScreenshotMode {
             d.profile.taxSettings = t
             d.profile.currencySettings = CurrencySettings(code: "USD", source: .suggested)
         }
+        // Home with nothing scheduled today (`-uiNoJobs YES`): the empty card must scroll clear of Plan route.
+        if UserDefaults.standard.bool(forKey: "uiNoJobs") { d.jobs.removeAll() }
         model.data = d
         if shot == "weather" || shot == "stormFromRoutes" { model.useSampleWeather() }   // AppModel+Weather.swift: a storm day, never fetched
         if shot == "notifications" || shot == "notificationSettings" { addNotificationSamples(model) }   // ActivityNotifier.swift
@@ -188,15 +195,7 @@ enum ScreenshotMode {
         if phase8Shots.contains(shot) { addPhase8Samples(model) }   // ScreenshotMode+Phase8.swift
         if phase9Shots.contains(shot) { addPhase9Samples(model) }   // ScreenshotMode+Phase9.swift
         if accountSyncShots.contains(shot) { addAccountSyncSamples(model) }   // ScreenshotMode+AccountSync.swift
-        if shot == "assistant" {
-            model.screenshotAssistantReady = true
-            model.assistantLines = [
-                AssistantLine(kind: .user, text: "What's on for today?"),
-                AssistantLine(kind: .assistant, text: "You have 4 jobs today. Plow and salt at Lakeside Clinic is done. Next is Plow driveway at Oak Ridge HOA at 8:15 AM, then Pat Miller at 9:00 and Sam's Auto at 10:30."),
-                AssistantLine(kind: .user, text: "Invoice Pat Miller for a driveway push"),
-                AssistantLine(kind: .assistant, text: "Done. I made a draft invoice for Pat Miller: Driveway push, $45.00. Tap it in Invoices to send.", actions: ["Created invoice INV-0004 for Pat Miller"]),
-            ]
-        }
+        if shot == "assistant" { addBobSamples(model) }   // ScreenshotMode+Bob.swift
     }
 
     static let stormDispatchShots: Set<String> = ["stormFromRoutes", "stormBoard", "stormRouteStops", "crewMap", "stormBatch"]
@@ -402,7 +401,13 @@ enum ScreenshotMode {
         case "stormBatch":
             if let run = model.data.activeStormRun { StormBatchReviewSheet(stormName: run.stormName) }
         case "stripeSettings": NavigationStack { AppPage(title: "Settings", icon: "gearshape.fill") { StripeSettingsCard() }.pageBackground() }
-        case "proofWeather": ProofView()
+        case "proofWeather":   // as the menu shows it: the hero above (MainShell.swift)
+            VStack(spacing: 0) {
+                ScreenHeader(icon: "checkmark.seal", title: "Proof of service", trailing: "")
+                    .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 8)
+                ProofView()
+            }
+            .background(PageBackdrop())
         case "noticeSettings": NavigationStack { CustomerNoticeSettingsView() }
         case "reportQueue": NavigationStack { ServiceReportQueueView() }
         case "claimPacket": ClaimPacketSheet(siteIDs: model.data.sites.map(\.id), startSiteID: model.data.sites.first?.id)

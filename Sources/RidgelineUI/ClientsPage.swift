@@ -78,7 +78,7 @@ struct ClientsTabView: View {
                         if rows.isEmpty {
                             EmptyCard(icon: "person.2", title: "No clients yet", message: "Add your first client to get started.")
                             if model.data.customers.isEmpty && model.data.contracts.isEmpty && model.data.isOwnerSession {
-                                Button("Load sample clients to try the app") { model.loadDemoData() }.buttonStyle(.bordered)
+                                SecondaryActionButton(title: "Load sample clients to try the app", icon: "sparkles") { model.loadDemoData() }
                                 Text("Sample clients are made up. Remove them all with one tap here before you add real ones.")
                                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             }
@@ -214,6 +214,7 @@ struct ClientsTabView: View {
                 }
                 .foregroundStyle(.primary).frame(width: 72).frame(maxHeight: .infinity)
                 .background(Look.card, in: RoundedRectangle(cornerRadius: Look.cardCorner, style: .continuous))
+                .shadow(color: Look.cardShadow, radius: 8, x: 0, y: 3)
                 .overlay(RoundedRectangle(cornerRadius: Look.cardCorner, style: .continuous).stroke(Look.stroke, lineWidth: 1))
             }
             .buttonStyle(.plain)
@@ -293,7 +294,7 @@ struct ClientsTabView: View {
                     Text(row.name).font(.headline).foregroundStyle(.primary).lineLimit(1)
                     Spacer(minLength: 6)
                     if row.hasBalance {
-                        Text(row.balance.formatted).font(.subheadline.weight(.bold)).foregroundStyle(row.isOverdue ? Color.orange : Color.primary)
+                        Text(row.balance.formatted).font(.subheadline.weight(.bold)).foregroundStyle(row.isOverdue ? Look.stormText : Color.primary)
                             .accessibilityLabel("Owes \(row.balance.formatted)\(row.isOverdue ? ", overdue" : "")")
                     }
                 }
@@ -301,7 +302,7 @@ struct ClientsTabView: View {
                     .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 HStack(spacing: 6) {
                     StatusPill(text: row.contractLabel ?? "No contract", color: row.hasContract ? .blue : .gray)
-                    if let kind = row.serviceKind { StatusPill(text: kind.title, color: .teal) }
+                    if let kind = row.serviceKind { StatusPill(text: kind.title, tone: .accent) }
                     if let last = row.lastService {
                         Text("Last \(last.formatted(.dateTime.month(.abbreviated).day()))").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -316,13 +317,13 @@ struct ClientsTabView: View {
     private func consentIcons(_ row: ClientRow) -> some View {
         HStack(spacing: 10) {
             if row.optedOut {
-                Label("Asked to stop", systemImage: "nosign").font(.caption.weight(.semibold)).foregroundStyle(.red)
+                Label("Asked to stop", systemImage: "nosign").font(.caption.weight(.semibold)).foregroundStyle(Look.bad)
             } else {
                 Image(systemName: row.emailConsent ? "envelope.fill" : "envelope")
-                    .foregroundStyle(row.canEmail ? Color.green : .secondary)
+                    .foregroundStyle(row.canEmail ? Look.good : .secondary)
                     .accessibilityLabel(row.emailConsent ? (row.canEmail ? "Agreed to email" : "Agreed to email, no valid address") : "No email consent")
                 Image(systemName: row.smsConsent ? "message.fill" : "message")
-                    .foregroundStyle(row.smsConsent ? Color.green : .secondary)
+                    .foregroundStyle(row.smsConsent ? Look.good : .secondary)
                     .accessibilityLabel(row.smsConsent ? "Agreed to texts" : "No text consent")
             }
         }
