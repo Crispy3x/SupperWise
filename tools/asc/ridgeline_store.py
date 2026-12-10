@@ -331,6 +331,16 @@ elif MODE != "setup":
 step("Build")
 builds = call("GET", "/v1/builds", params={"filter[app]": APP, "filter[preReleaseVersion.version]": L["version"],
                                            "sort": "-uploadedDate", "limit": 5}).get("data", [])
+for b in builds:
+    bd = try_call("GET", f"/v1/builds/{b['id']}/buildBetaDetail")
+    ba = (bd.get("data") or {}).get("attributes", {}) if "_error" not in bd else {}
+    gr = try_call("GET", f"/v1/builds/{b['id']}/betaGroups")
+    names = [g["attributes"].get("name") for g in gr.get("data", [])] if "_error" not in gr else []
+    print(f"build {b['attributes']['version']}: processing {b['attributes']['processingState']}, "
+          f"TestFlight internal {ba.get('internalBuildState')}, external {ba.get('externalBuildState')}, groups {names}")
+for g in all_pages(f"/v1/apps/{APP}/betaGroups"):
+    ga = g["attributes"]
+    print(f"tester group '{ga.get('name')}': internal {ga.get('isInternalGroup')}, gets every build {ga.get('hasAccessToAllBuilds')}")
 valid = [b for b in builds if b["attributes"]["processingState"] == "VALID" and not b["attributes"].get("expired")]
 build = valid[0] if valid else None
 if build:
