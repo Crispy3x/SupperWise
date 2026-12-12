@@ -73,3 +73,20 @@ test('the pricing page lists Free, Solo, Crew and the Winter pass, and no quote 
   assert.ok(!PLANS.find((p) => p.id === 'solo').items.some((i) => /blast/i.test(i)));
   assert.ok(html.includes('email blasts to your client lists'));
 });
+
+test('with the App Store link set: install banner, footer link and the live note; none of them without it', async (t) => {
+  const url = 'https://apps.apple.com/us/app/ridgeline-ops/id6834292416';
+  const s = await boot({ appStoreUrl: url }); t.after(s.close);
+  const home = await (await fetch(`${s.base}/`)).text();
+  assert.ok(home.includes('<meta name="apple-itunes-app" content="app-id=6834292416">'));
+  assert.ok(home.includes(`<li><a href="${url}">Download on the App Store</a></li>`));
+  assert.ok(home.includes('Now on the App Store.') && home.includes('Download on the') && !home.includes('Coming soon on the'));
+  for (const p of ['/features', '/tracker', '/pricing']) assert.ok((await (await fetch(s.base + p)).text()).includes('apple-itunes-app'), p);
+  const track = await (await fetch(`${s.base}/track`)).text();   // the client page: footer link, but no banner for the business app
+  assert.ok(!track.includes('apple-itunes-app') && track.includes('Download on the App Store'));
+  const odd = await boot({ appStoreUrl: 'https://apps.apple.com/app/ridgeline-ops' }); t.after(odd.close);   // a link with no id: no banner
+  assert.ok(!(await (await fetch(`${odd.base}/`)).text()).includes('apple-itunes-app'));
+  const plain = await boot(); t.after(plain.close);
+  const off = await (await fetch(`${plain.base}/`)).text();
+  assert.ok(!off.includes('apple-itunes-app') && !off.includes('Download on the App Store') && off.includes('Built for iPhone'));
+});

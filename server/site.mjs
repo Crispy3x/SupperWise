@@ -153,20 +153,23 @@ function nav(active) {
 <div class="panel">${l('/features', 'Features')}${l('/tracker', 'Client tracker')}${l('/pricing', 'Pricing')}<a href="/track">Track my service</a><a href="/support">Support</a><a href="/#download">Start free trial</a></div></details></div></div></header>`;
 }
 
-function footer() {
+function footer(config = {}) {
   return `<footer><div class="wrap"><div class="fgrid">
 <div><a class="brand" href="/">${LOGO}Ridgeline Ops</a><p style="max-width:28em;margin-top:14px">The business app for snow removal and lawn care companies. Routes, storms, invoices, crews and a live tracker for your clients.</p></div>
-<div><h4>Product</h4><ul><li><a href="/features">Features</a></li><li><a href="/tracker">Client tracker</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/track">Track my service</a></li></ul></div>
+<div><h4>Product</h4><ul><li><a href="/features">Features</a></li><li><a href="/tracker">Client tracker</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/track">Track my service</a></li>${config.appStoreUrl ? `<li><a href="${esc(config.appStoreUrl)}">Download on the App Store</a></li>` : ''}</ul></div>
 <div><h4>Company</h4><ul><li><a href="/support">Support</a></li><li><a href="/privacy">Privacy</a></li><li><a href="/terms">Terms</a></li></ul></div>
 </div><div class="legal">© ${new Date().getFullYear()} Ridgeline Ops. Apple, the Apple logo and iPhone are trademarks of Apple Inc.</div></div></footer>`;
 }
 
-function layout({ title, description, body, active, canonical }) {
+/** The App Store's numeric id, read from the link (…/id6834292416), for Safari's Smart App Banner on iPhone. */
+const appId = (config) => (/\/id(\d{6,12})(?:[/?#]|$)/.exec(config?.appStoreUrl || '') || [])[1] || '';
+
+function layout({ title, description, body, active, canonical, config = {}, banner = true }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${esc(title)}</title><meta name="description" content="${esc(description)}"><meta name="theme-color" content="#f7f8fa"><meta name="color-scheme" content="light">
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(description)}"><meta property="og:type" content="website">
-${canonical ? `<link rel="canonical" href="${esc(canonical)}">` : ''}<style>${CSS}</style></head><body>
-<a class="skip" href="#main">Skip to content</a>${nav(active)}<main id="main">${body}</main>${footer()}</body></html>`;
+${banner && appId(config) ? `<meta name="apple-itunes-app" content="app-id=${appId(config)}">` : ''}${canonical ? `<link rel="canonical" href="${esc(canonical)}">` : ''}<style>${CSS}</style></head><body>
+<a class="skip" href="#main">Skip to content</a>${nav(active)}<main id="main">${body}</main>${footer(config)}</body></html>`;
 }
 
 const phone = (img, alt, cls = '') => `<div class="phone ${cls}"><img src="/site/${img}.jpg" alt="${esc(alt)}" width="345" height="750" decoding="async"></div>`;
@@ -193,7 +196,7 @@ function home(config) {
 <section class="hero" aria-labelledby="h"><div class="wrap">
   <div><h1 id="h">Business app for <span class="accent">snow &amp; lawn pros.</span></h1>
     <p class="lead">Manage clients, routes, storms, quotes, invoices and payments in one app. Your clients watch the plow arrive with a live tracker.</p>
-    <div class="ctas">${trial(config)}</div><div class="stores">${stores(config)}<span class="hint">Built for iPhone</span></div></div>
+    <div class="ctas">${trial(config)}</div><div class="stores">${stores(config)}<span class="hint">${config.appStoreUrl ? 'Now on the App Store. Free to download, with every feature free for 14 days.' : 'Built for iPhone'}</span></div></div>
   <div>${phone('home', 'Ridgeline Ops home screen with today’s jobs, next stop and money owed')}</div>
 </div></section>
 <div class="band"><ul class="chips wrap" aria-label="Built for"><li>Snow plowing</li><li>Salting</li><li>Sidewalks</li><li>Lawn mowing</li><li>Spring &amp; fall cleanups</li><li>Seasonal contracts</li></ul></div>
@@ -218,7 +221,7 @@ function home(config) {
 <details><summary>How long is the free trial?</summary><p>14 days with every feature unlocked. Nothing is charged until you choose a plan, and if you don't, you stay on the Free plan with your records kept. Paid plans start at $14.99 a month: <a href="/pricing">see pricing</a>.</p></details>
 </div></div></section>
 <div class="sp"></div>${cta(config)}`;
-  return layout({ title: 'Ridgeline Ops · Business app for snow removal & lawn care', description: 'Routes, storms, invoices, crews and a live client tracker for snow removal and lawn care businesses.', body, active: '/', canonical: config.publicUrl ? `${config.publicUrl}/` : '' });
+  return layout({ title: 'Ridgeline Ops · Business app for snow removal & lawn care', description: 'Routes, storms, invoices, crews and a live client tracker for snow removal and lawn care businesses.', body, active: '/', canonical: config.publicUrl ? `${config.publicUrl}/` : '', config });
 }
 
 function features(config) {
@@ -253,7 +256,7 @@ ${row({ img: 'assistant', alt: 'AI assistant chat', eyebrow: 'AI assistant', tit
 </div></section>
 ${groups.map(([t, s, items], i) => `<section class="${i % 2 === 0 ? 'band' : ''} center" aria-label="${esc(t)}"><div class="wrap"><span class="eyebrow">${esc(t)}</span><h2>${esc(s)}</h2><div class="grid g4">${items.map(card).join('')}</div></div></section>`).join('')}
 <div class="sp"></div>${cta(config)}`;
-  return layout({ title: 'Features · Ridgeline Ops', description: 'Routes, storm mode, invoices, quotes, crews, proof of service and an AI assistant for snow and lawn businesses.', body, active: '/features', canonical: config.publicUrl ? `${config.publicUrl}/features` : '' });
+  return layout({ title: 'Features · Ridgeline Ops', description: 'Routes, storm mode, invoices, quotes, crews, proof of service and an AI assistant for snow and lawn businesses.', body, active: '/features', canonical: config.publicUrl ? `${config.publicUrl}/features` : '', config });
 }
 
 function tracker(config, origin) {
@@ -282,7 +285,7 @@ ${row({ img: 'tracker', alt: 'Client tracker', eyebrow: 'What clients see', titl
   <div class="card"><div class="ib">${icon('code')}</div><h3>Embed on your website</h3><p>Paste two lines on any page of your site:</p><pre>${esc(embed)}</pre></div>
 </div></div></section>
 <div class="sp"></div>${cta(config)}`;
-  return layout({ title: 'Client tracker · Ridgeline Ops', description: 'A live tracker for snow removal clients: truck on the map, arrival time, stops before their house, tips and reviews.', body, active: '/tracker', canonical: config.publicUrl ? `${config.publicUrl}/tracker` : '' });
+  return layout({ title: 'Client tracker · Ridgeline Ops', description: 'A live tracker for snow removal clients: truck on the map, arrival time, stops before their house, tips and reviews.', body, active: '/tracker', canonical: config.publicUrl ? `${config.publicUrl}/tracker` : '', config });
 }
 
 /**
@@ -341,7 +344,7 @@ ${ticks(['Everything in Crew', 'One payment in the app', 'Nothing to cancel in s
 <details><summary>Are there setup fees or contracts?</summary><p>No setup fees and no contracts. Monthly plans can be cancelled at any time.</p></details>
 </div></div></section>
 ${cta(config)}`;
-  return layout({ title: 'Pricing · Ridgeline Ops', description: 'Simple pricing for snow removal and lawn care businesses. Free, Solo $14.99 and Crew $39 a month, or a Winter pass. No per-user fees, no add-ons.', body, active: '/pricing', canonical: config.publicUrl ? `${config.publicUrl}/pricing` : '' });
+  return layout({ title: 'Pricing · Ridgeline Ops', description: 'Simple pricing for snow removal and lawn care businesses. Free, Solo $14.99 and Crew $39 a month, or a Winter pass. No per-user fees, no add-ons.', body, active: '/pricing', canonical: config.publicUrl ? `${config.publicUrl}/pricing` : '', config });
 }
 
 function track(config) {
@@ -351,7 +354,7 @@ function track(config) {
   <noscript><p class="help"><a href="/embed/tracker">Open the tracker</a></p></noscript>
   <p class="help">Is this your business? <a href="/tracker">Give your clients a tracker</a></p>
 </div></section><script src="/embed.js" async></script>`;
-  return layout({ title: 'Track your service · Ridgeline Ops', description: 'See when your snow removal crew will arrive.', body, active: '/track', canonical: config.publicUrl ? `${config.publicUrl}/track` : '' });
+  return layout({ title: 'Track your service · Ridgeline Ops', description: 'See when your snow removal crew will arrive.', body, active: '/track', canonical: config.publicUrl ? `${config.publicUrl}/track` : '', config, banner: false });   // clients track a visit here; the app is for the business
 }
 
 export function createSite(config = {}) {
